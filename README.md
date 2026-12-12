@@ -1,6 +1,6 @@
 # Wyoming Parakeet ASR
 
-Local speech-to-text for Home Assistant: NVIDIA **Parakeet TDT-CTC 110M** running on CPU
+Local speech-to-text for Home Assistant: NVIDIA **Parakeet** and **Canary** models running on CPU
 via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), exposed as a **Wyoming**
 protocol service on port 10300. A drop-in sibling of `moonshine-onnx`: both appear in
 *Settings → Devices & services → Wyoming Protocol*, and you pick one per Assist pipeline.
@@ -12,7 +12,10 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere a manylinux wheel 
 
 - Batch transcription of one utterance per Wyoming request (no partial transcripts; HA
   Assist already does VAD, so this is the right shape).
-- English, punctuation and capitalisation (TDT head), 110M parameters.
+- Default: Parakeet TDT-CTC 110M, English, punctuation and capitalisation.
+- Multilingual options: Parakeet TDT 0.6B v3 (25 European languages, detects the language
+  itself) and Canary 180M Flash (English, German, Spanish, French; uses the pipeline's
+  language).
 - Downloads and SHA-256-verifies its model on first start, then never touches the network.
 - Serialises decodes behind one lock so two satellites cannot thrash four Pi cores.
 
@@ -25,18 +28,27 @@ Measured on x86 (8 cores, 4 threads), int8 weights:
 | `tdt-int8` (default) | 1.0 s | 0.021 | 324 MB |
 | `ctc-int8` | 1.0 s | 0.014 | 320 MB |
 
+Multilingual variants, measured in one run on the same x86 box against `tdt-int8`, with German,
+Spanish and French test clips all transcribed correctly:
+
+| Variant | Languages | Download | Peak RSS | Speed vs `tdt-int8` |
+|---|---|---|---|---|
+| `parakeet-v3-int8` | 25 European | 487 MB | ~920 MB | ~1.6x slower |
+| `canary-int8` | en, de, es, fr | 154 MB | ~430 MB | ~2.6x slower |
+
 Targets on a Pi 4: RSS < 500 MB, cold start < 15 s, RTF ≤ 0.35. Run `scripts/bench.py`
 on the Pi to get the real numbers.
 
 ## Install as a Home Assistant add-on
 
 1. *Settings → Add-ons → Add-on store → ⋮ → Repositories* → add `https://github.com/pommersche11b-netizen/ha-pi-asr`.
-2. Install **Wyoming Parakeet ASR**, pick `variant` (start with `tdt-int8`), start it.
+2. Install **Wyoming Parakeet ASR**, pick `variant` (`tdt-int8` for English,
+   `parakeet-v3-int8` or `canary-int8` for other languages), start it.
 3. It should be auto-discovered as a Wyoming service. Otherwise *Settings → Devices &
    services → Add integration → Wyoming Protocol*, host = your HA host, port `10300`.
 4. In an Assist pipeline, choose `parakeet-onnx` as the speech-to-text engine.
 
-First start downloads ~108 MB of model into `/data/models` (one to three minutes on a
+First start downloads the model (~108 MB for `tdt-int8`, up to 487 MB for `parakeet-v3-int8`) into `/data/models` (one to three minutes on a
 Pi's uplink); afterwards it starts from disk in a few seconds.
 
 ## Standalone (Docker, not HAOS)
@@ -80,6 +92,8 @@ wyoming-parakeet/                   the add-on
 
 ## Licence and attribution
 
-Code here: MIT. Model: NVIDIA Parakeet TDT-CTC 110M
-([card](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m)), CC-BY-4.0. Runtime: k2-fsa
+Code here: MIT. Models: NVIDIA Parakeet TDT-CTC 110M
+([card](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m)), Parakeet TDT 0.6B v3
+([card](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)), Canary 180M Flash
+([card](https://huggingface.co/nvidia/canary-180m-flash)), all CC-BY-4.0. Runtime: k2-fsa
 sherpa-onnx (Apache-2.0).

@@ -19,9 +19,12 @@ class Transcriber(Protocol):
     ``samples`` is float32 mono PCM normalised to [-1.0, 1.0]; ``rate`` is the
     real sample rate in Hz (the engine resamples if it needs to).  Implementations
     must be safe to call from a worker thread, and are serialised by the caller's
-    lock, so they need no internal locking.
+    lock, so they need no internal locking.  ``language`` is the pipeline's
+    language code; engines that detect the language themselves ignore it.
     """
 
-    def transcribe(self, samples: np.ndarray, rate: int) -> str:
+    def transcribe(
+        self, samples: np.ndarray, rate: int, language: str | None = None
+    ) -> str:
         """Return the transcript for ``samples``; empty string if there is none."""
         ...

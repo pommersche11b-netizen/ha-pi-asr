@@ -1,6 +1,6 @@
 # Wyoming Parakeet ASR
 
-Local English speech-to-text for Home Assistant. Runs NVIDIA **Parakeet TDT-CTC 110M**
+Local speech-to-text for Home Assistant. Runs NVIDIA **Parakeet** or **Canary** models
 on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like the
 `moonshine-onnx` service, so Assist pipelines can use either.
 
@@ -8,10 +8,29 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
-| `variant` | `tdt-int8`, `ctc-int8`, `tdt-fp32`, `ctc-fp32` | `tdt-int8` | Model precision and decoder head. int8 is 4x smaller and the right default on a Pi; TDT adds punctuation and capitalisation, CTC is ~1.5x faster and plainer. |
+| `variant` | see [Models](#models) | `tdt-int8` | Which model to run. |
 | `num_threads` | int 1–4 | `4` | sherpa-onnx CPU threads. Use 4 on a Pi 4; lower it if Home Assistant gets starved. |
 | `max_seconds` | int 5–120 | `30` | Longest accepted utterance. Anything longer returns an empty transcript instead of blocking the CPU. |
 | `log_level` | `DEBUG`, `INFO`, `WARNING`, `ERROR` | `INFO` | Log verbosity. `DEBUG` logs every Wyoming event. |
+
+## Models
+
+| `variant` | Languages | Download | RAM | Notes |
+|---|---|---|---|---|
+| `tdt-int8` | English | 108 MB | ~320 MB | Default. Fastest with punctuation and capitals. |
+| `ctc-int8` | English | 104 MB | ~320 MB | A little faster, plainer output. |
+| `tdt-fp32`, `ctc-fp32` | English | ~450 MB | more | Full precision; rarely worth it on a Pi. |
+| `parakeet-v3-int8` | 25 European languages | 487 MB | ~920 MB | Detects the spoken language itself. About 1.6x slower than `tdt-int8`. |
+| `canary-int8` | English, German, Spanish, French | 154 MB | ~430 MB | Uses the Assist pipeline's language. About 2.6x slower than `tdt-int8`. |
+
+`parakeet-v3-int8` languages: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian,
+Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish,
+Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian, Ukrainian.
+
+Home Assistant only offers a speech-to-text engine for pipelines whose language it
+supports, so after switching `variant`, reload the Wyoming integration entry for
+`parakeet-onnx` (*Settings → Devices & services → Wyoming Protocol → ⋮ → Reload*) so
+it picks up the new language list.
 
 ## Port
 
@@ -28,7 +47,7 @@ Everything lives under `/data`:
 /data/models/<archive-stem>/     the extracted model (encoder/decoder/joiner or model.onnx, tokens.txt)
 ```
 
-The model is downloaded once on first start (108 MB for `tdt-int8`), verified against a
+The model is downloaded once on first start (108–487 MB depending on `variant`), verified against a
 pinned SHA-256, and extracted atomically. If the hash does not match, the download is
 deleted and the add-on exits non-zero rather than running with a corrupt model. Changing
 `variant` downloads the other archive; switching back reuses the existing copy.
@@ -51,4 +70,8 @@ port 10300.
   16-bit PCM, or the decode failed (see the log). Empty audio always returns an empty
   transcript, which Assist treats as "nothing heard".
 - **Out of memory on a Pi with 1 GB**: use `variant: ctc-int8` and `num_threads: 2`.
-- **Wrong language**: the 110M model is English-only.
+  `parakeet-v3-int8` needs about 1 GB on its own; use a 4 GB Pi or `canary-int8`.
+- **Wrong language**: `tdt-*` and `ctc-*` are English-only. Use `parakeet-v3-int8` or
+  `canary-int8`, then reload the integration (see [Models](#models)).
+- **`parakeet-onnx` missing from a non-English pipeline**: the integration still has the
+  old language list; reload it.
