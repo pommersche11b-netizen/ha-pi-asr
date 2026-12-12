@@ -17,6 +17,9 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere a manylinux wheel 
   itself) and Canary 180M Flash (English, German, Spanish, French; uses the pipeline's
   language).
 - Downloads and SHA-256-verifies its model on first start, then never touches the network.
+- Optional voice activity detection (Silero VAD) inside the service: sends Wyoming
+  `voice-started` / `voice-stopped` and answers as soon as you stop talking, with a
+  configurable silence length.
 - Serialises decodes behind one lock so two satellites cannot thrash four Pi cores.
 
 ## Performance

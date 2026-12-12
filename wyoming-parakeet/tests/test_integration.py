@@ -110,3 +110,93 @@ async def test_server_transcribes_test_wav(
     lowered = text.lower()
     assert text.strip(), f"empty transcript for {variant}"
     assert any(word in lowered for word in expected_words), text
+
+
+@pytest.mark.parametrize(
+    ("silence_seconds", "chunk_bytes", "repeats"),
+    [
+        (0.7, 2048, 1),  # Home Assistant's 64 ms chunks
+        (1.5, 2048, 1),
+        (0.7, None, 1),  # everything in one chunk
+        (1.5, 2048, 8),  # ~22 s command with short pauses: past sherpa's 20 s default
+    ],
+)
+async def test_server_vad_ends_stream_without_audio_stop(
+    silence_seconds: float, chunk_bytes: int | None, repeats: int
+) -> None:
+    from wyoming.asr import Transcribe
+    from wyoming.audio import AudioChunk, AudioStart
+
+    from wyoming_parakeet.vad import VAD_FILE, VadPool
+
+    variant = "parakeet-v3-int8"
+    vad_model = MODEL_DIR / VAD_FILE
+    if not (_model_ready(variant) and vad_model.is_file()):
+        pytest.skip(f"{variant} or {VAD_FILE} not present under {MODEL_DIR}")
+
+    path = model_path(MODEL_DIR, variant)
+    transcriber = load_recognizer(path, variant, num_threads=2)
+    pool = VadPool(vad_model, silence_seconds)
+    port = _free_port()
+    server_task = asyncio.create_task(
+        serve(
+            f"tcp://127.0.0.1:{port}",
+            transcriber,
+            max_seconds=30.0,
+            variant=variant,
+            vad_pool=pool,
+        )
+    )
+    await asyncio.sleep(0.2)
+
+    samples, rate = _read_wav(path / "test_wavs" / "de.wav")
+    n = int(len(samples) * 16000 / rate)
+    speech = np.interp(
+        np.linspace(0, len(samples) - 1, n), np.arange(len(samples)), samples
+    )
+    pause = np.zeros(int(16000 * 0.3))
+    spoken = np.concatenate([np.concatenate([speech, pause]) for _ in range(repeats)])
+    spoken = spoken[: spoken.size - pause.size]
+    audio = np.concatenate([np.zeros(8000), spoken, np.zeros(16000 * 3)])
+    pcm = (audio * 32767).astype(np.int16).tobytes()
+
+    try:
+        client = AsyncTcpClient(host="127.0.0.1", port=port, connect_timeout=10.0)
+        await client.connect()
+        try:
+            await client.write_event(Event("describe", {}))
+            info = await asyncio.wait_for(client.read_event(), timeout=10)
+            assert info.data["asr"][0]["requires_external_vad"] is False
+
+            await client.write_event(Transcribe(language="de").event())
+            await client.write_event(
+                AudioStart(rate=16000, width=2, channels=1).event()
+            )
+            step = chunk_bytes or len(pcm)
+            for offset in range(0, len(pcm), step):
+                await client.write_event(
+                    AudioChunk(
+                        audio=pcm[offset : offset + step],
+                        rate=16000,
+                        width=2,
+                        channels=1,
+                    ).event()
+                )
+            # Deliberately no audio-stop: the server must end the command itself.
+            events = []
+            while not events or events[-1].type != "transcript":
+                event = await asyncio.wait_for(client.read_event(), timeout=60)
+                assert event is not None
+                events.append(event)
+        finally:
+            await client.disconnect()
+    finally:
+        server_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await server_task
+
+    assert [e.type for e in events] == ["voice-started", "voice-stopped", "transcript"]
+    speech_end_ms = 500 + len(spoken) * 1000 / 16000
+    stopped_ms = events[1].data["timestamp"]
+    assert speech_end_ms < stopped_ms < speech_end_ms + silence_seconds * 1000 + 500
+    assert "wurst" in events[2].data["text"].lower()

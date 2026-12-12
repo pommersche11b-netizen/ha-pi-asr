@@ -24,6 +24,7 @@ services:
       - "4"
       - --max-seconds
       - "30"
+      - --no-vad # --vad plus --vad-silence-seconds 0.7 to detect end of speech here
       - --log-level
       - INFO
     volumes:

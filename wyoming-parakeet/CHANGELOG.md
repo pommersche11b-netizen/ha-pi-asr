@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Optional server-side voice activity detection (Silero VAD via sherpa-onnx), off by default:
+  - `vad` switch and `vad_silence_seconds` (default 0.7) in the add-on settings.
+  - Reports `requires_external_vad: false` so Home Assistant hands end-of-speech detection to
+    the add-on, sends `voice-started` / `voice-stopped` events, and returns the transcript as
+    soon as the silence is reached.
+  - Honours the Wyoming `vad_sensitivity` field (relaxed / default / aggressive).
+- Setting names and descriptions in English and German.
+
 ## 0.2.0
 
 - Multilingual variants:
