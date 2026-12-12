@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.2
+
+- Model download and unpack log progress every 5 % (and at least every 30 s) with MB/s and
+  time remaining, then the total time and average speed when done.
+- Unpacking reads the archive once instead of twice, which roughly halves the unpack time.
+- The add-on now announces itself to Home Assistant however long the first download takes;
+  before, it gave up after 3 minutes, so a new install of `parakeet-v3-int8` on a Pi was
+  not discovered.
+- Docs: what to expect on first start and after changing the model.
+
 ## 0.3.1
 
 - `vad` is now on by default for new installs. Existing installs keep the value saved in

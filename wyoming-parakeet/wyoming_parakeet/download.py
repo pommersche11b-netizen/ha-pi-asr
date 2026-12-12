@@ -18,6 +18,7 @@ import urllib.request
 from pathlib import Path
 
 from .models import Variant, get_variant, model_path
+from .progress import CountingReader, Progress
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,6 +47,9 @@ def _download(variant: Variant, destination: Path) -> None:
     digest = hashlib.sha256()
     try:
         with urllib.request.urlopen(variant.url, timeout=60) as response:
+            length = response.headers.get("Content-Length")
+            total = int(length) if length and length.isdigit() else variant.size_bytes
+            progress = Progress(_LOGGER, f"download {variant.key}", total)
             with open(destination, "wb") as handle:
                 while True:
                     block = response.read(_CHUNK)
@@ -53,6 +57,8 @@ def _download(variant: Variant, destination: Path) -> None:
                         break
                     digest.update(block)
                     handle.write(block)
+                    progress.update(len(block))
+            progress.finish("complete")
     except OSError as err:
         destination.unlink(missing_ok=True)
         raise ModelDownloadError(f"download failed for {variant.url}: {err}") from err
@@ -64,30 +70,47 @@ def _download(variant: Variant, destination: Path) -> None:
             f"SHA-256 mismatch for {variant.archive}: "
             f"expected {variant.sha256}, got {actual}"
         )
+    _LOGGER.info("download %s: SHA-256 verified", variant.key)
 
 
-def _safe_members(archive: tarfile.TarFile, destination: Path) -> list[tarfile.TarInfo]:
-    """Return members, refusing anything that would land outside ``destination``."""
-    root = destination.resolve()
-    members = []
-    for member in archive.getmembers():
-        resolved = (root / member.name).resolve()
-        if resolved != root and root not in resolved.parents:
-            raise ModelDownloadError(f"unsafe path in archive: {member.name!r}")
-        members.append(member)
-    return members
+def _check_member(member: tarfile.TarInfo, root: Path) -> None:
+    """Refuse a member that would land outside ``root``."""
+    resolved = (root / member.name).resolve()
+    if resolved != root and root not in resolved.parents:
+        raise ModelDownloadError(f"unsafe path in archive: {member.name!r}")
 
 
 def _extract(archive_path: Path, destination: Path, variant: Variant) -> None:
-    """Extract ``archive_path`` into ``destination`` and move the payload into place."""
+    """Extract ``archive_path`` into ``destination`` and move the payload into place.
+
+    One streaming pass: listing members first would decompress the bz2 twice,
+    which on a Pi costs minutes for the larger models.
+    """
     staging = Path(tempfile.mkdtemp(prefix=".extract-", dir=destination.parent))
+    root = staging.resolve()
+    progress = Progress(_LOGGER, f"unpack {variant.key}", archive_path.stat().st_size)
+    files = 0
+    unpacked = 0
     try:
-        with tarfile.open(archive_path, "r:bz2") as archive:
-            members = _safe_members(archive, staging)
-            try:
-                archive.extractall(path=staging, members=members, filter="data")
-            except TypeError:  # pragma: no cover - Python < 3.11.4 has no filter kwarg
-                archive.extractall(path=staging, members=members)
+        with open(archive_path, "rb") as raw:
+            reader = CountingReader(raw, progress)
+            with tarfile.open(fileobj=reader, mode="r|bz2") as archive:
+                for member in archive:
+                    _check_member(member, root)
+                    try:
+                        archive.extract(member, path=staging, filter="data")
+                    except TypeError:  # pragma: no cover - Python < 3.11.4
+                        archive.extract(member, path=staging)
+                    if member.isfile():
+                        files += 1
+                        unpacked += member.size
+        progress.finish("complete")
+        _LOGGER.info(
+            "unpack %s: %d files, %.1f MB on disk",
+            variant.key,
+            files,
+            unpacked / (1024 * 1024),
+        )
 
         payload = staging / variant.stem
         if not payload.is_dir():

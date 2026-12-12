@@ -41,7 +41,10 @@ echo "wyoming-parakeet: model_dir=${MODEL_DIR} (arch=$(uname -m))"
 post_discovery() {
     local hostname_or_ip
     hostname_or_ip=$(hostname)
-    for _ in $(seq 1 180); do
+    # No deadline: the first start of a large model downloads and unpacks
+    # hundreds of MB, which can take 10+ minutes on a Pi.
+    local waited=0
+    while true; do
         if python3 - <<'PY'
 import socket, sys
 sock = socket.socket()
@@ -59,8 +62,11 @@ PY
             return 0
         fi
         sleep 1
+        waited=$((waited + 1))
+        if [ $((waited % 60)) -eq 0 ]; then
+            echo "wyoming-parakeet: waiting for the model to load before announcing to Home Assistant (${waited}s)"
+        fi
     done
-    echo "wyoming-parakeet: listener did not come up in time; skipping discovery post"
 }
 
 if [ -n "${SUPERVISOR_TOKEN:-}" ]; then

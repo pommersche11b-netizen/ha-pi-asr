@@ -65,6 +65,45 @@ change.
 detected it. If your satellite keeps listening after the reply, update Home Assistant or set `vad`
 back to `false`.
 
+## First start and model changes
+
+The first start, and every change of `variant`, downloads and unpacks the model into
+`/data/models`. Later starts reuse it and take seconds. While that runs, the add-on is not
+listening yet: the Wyoming integration shows *"Failed setup, will retry"* and the
+`parakeet-onnx` entity shows *"no longer being provided"*. Both clear by themselves when
+the model is ready. Don't restart the add-on or delete anything in the meantime;
+a restart starts the download again.
+
+Measured on a Raspberry Pi 4 (about 1.5 MB/s download):
+
+| Variant | Download | Time to ready |
+|---|---|---|
+| `tdt-int8` | 103 MB | about 1½ minutes |
+| `canary-int8` | 147 MB | about 2–3 minutes (estimate) |
+| `parakeet-v3-int8` | 465 MB | about 6 minutes |
+
+The **Log** tab shows progress every 5 % (and at least every 30 s), with the current and
+average speed and the time remaining (example, numbers vary):
+
+```
+download parakeet-v3-int8  35% (162.7/464.6 MB) 1.52 MB/s now, 1.48 MB/s avg, eta 3m24s
+download parakeet-v3-int8 complete: 464.6 MB in 5m14s (1.48 MB/s avg)
+download parakeet-v3-int8: SHA-256 verified
+unpack parakeet-v3-int8  50% (232.3/464.6 MB) 4.10 MB/s now, 4.05 MB/s avg, eta 57s
+unpack parakeet-v3-int8: 6 files, 640.2 MB on disk
+listening on tcp://0.0.0.0:10300 (variant=parakeet-v3-int8, vad=on, 0.7s silence)
+```
+
+How to read it:
+
+- **"now" speed drops to near 0** for a minute or more: the network stalled. A download
+  that gets no data for 60 s fails with an error in the log, and Home Assistant restarts the
+  add-on, which starts the download again.
+- **"waiting for the model to load before announcing to Home Assistant"** every minute is
+  normal during a long download. The add-on announces itself as soon as it listens.
+- **`listening on …`** means it is ready. Home Assistant reconnects within a minute; reload
+  the Wyoming integration if you don't want to wait.
+
 ## Port
 
 `10300/tcp` — the standard Wyoming ASR port, same as the Moonshine add-on. If you run
