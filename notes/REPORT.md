@@ -3,9 +3,12 @@
 Run date: 2026-12-12. Work dir `/home/dennis/ha-parakeet-stt`. Python 3.11.15. x86_64 dev box
 (8 logical cores, 15 GB RAM), Docker 26.1.5, buildx 0.13.1.
 
-Overall: **Phases 0–4 complete on x86; every gate verified by re-running the commands
-myself. arm64 was NOT runtime-verified (no QEMU binfmt; installing it needs a privileged
-container, which is a hard stop) — aarch64 wheel resolution was verified instead.**
+Overall: **Phases 0–3 PASS. Phase 4 PARTIAL — the SPEC §9 gate is still OPEN, because item 3
+(arm64 build + describe) was not run.** amd64 build/run/transcribe and the config check are
+green; arm64 was skipped because no QEMU binfmt handler exists and installing one needs a
+privileged container plus a kernel binfmt write, which is a permissions escalation. aarch64
+wheel resolution was verified instead, which is supporting evidence, not gate completion.
+See "Open items" at the end.
 
 Note on delegation: `delegate_task` was attempted for Phase 1 (W1/W2/W3 in parallel) and
 was refused by the runtime ("delegation budget for this one-shot run is exhausted,
@@ -22,7 +25,7 @@ the lead before the module split, so `handler.py` never depended on `models.py` 
 | 1 — Core package | PASS | `32dcb0c` |
 | 2 — Integration | PASS | `7c86711` |
 | 3 — Add-on packaging | PASS | `1f7a574` |
-| 4 — Container verification | PASS on amd64; arm64 skipped | this commit |
+| 4 — Container verification | **PARTIAL** — amd64 green; arm64 not run (gate item 3 open) | `0d0f765`, this commit |
 
 ## Phase 0 — ground truth
 
@@ -201,3 +204,30 @@ layer, which is what makes it unit-testable with a fake).
 7. If you want the arm64 image verified before installing, run on the Pi: `docker buildx
    build --platform linux/arm64 --load -t wyoming-parakeet:arm64 wyoming-parakeet` (native on
    arm64, no QEMU).
+
+## Open items (not closed by this run)
+
+1. **arm64 build + `describe` (SPEC §9 item 3) — OPEN.** Not attempted; see Phase 4 §4 and
+   deviations D5. Closing it on this x86 box requires registering a QEMU binfmt handler via
+   `docker run --privileged --rm tonistiigi/binfmt --install arm64`, which mutates kernel
+   binfmt state and is a permissions escalation. I did not run it without your say-so. Two
+   ways to close it: (a) you approve the privileged binfmt registration and I run the
+   arm64 buildx build + `describe` here, then remove the builder; or (b) build natively on
+   an arm64 host (the Pi), which needs no emulation at all. Until one of those happens, SPEC
+   §9 is not fully satisfied.
+2. **fp32 variants not benchmarked.** BUILD_PLAN Phase 2 asks for per-variant numbers; the
+   453 MB / 434 MB fp32 archives were deliberately not downloaded (int8 is the default and
+   the Pi target), so `bench.py` reports them `missing`. Their load/decode paths are covered
+   only by unit tests of the glob preference, not by a real inference run.
+3. **Supervisor discovery URI is untested.** `run.sh` posts
+   `tcp://$(hostname):10300` to `http://supervisor/discovery`. Whether HA resolves the
+   add-on's container hostname for that record cannot be verified outside HAOS. If
+   auto-discovery does not surface the service on the Pi, add it manually by host IP and port
+   10300, and tell me so I can switch the posted URI to the supervisor-provided address.
+4. **Parallel-worker structure not exercised.** The W1/W2/W3 and W4/W5 splits were designed
+   and their file ownership kept disjoint, but `delegate_task` was refused by the runtime
+   (budget 0/2), so no subagent actually ran. All code and all test runs in this report are
+   the lead's own.
+5. **Commit author is `Hermes <hermes@local>`** (set per-command with `-c`, not globally). If
+   you push this repo, either rewrite the author or keep it deliberately.
+
