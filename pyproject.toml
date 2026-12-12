@@ -35,7 +35,7 @@ select = ["E", "F", "W", "I"]
 
 [tool.pytest.ini_options]
 testpaths = ["wyoming-parakeet/tests"]
-pythonpath = ["wyoming-parakeet"]
+pythonpath = ["wyoming-parakeet", "."]
 asyncio_mode = "auto"
 markers = [
     "integration: needs a real model on disk and a real server; skipped otherwise",
