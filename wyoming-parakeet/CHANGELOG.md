@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Docs: troubleshooting for "port 10300 is already in use" during upgrades.
+
 ## 0.3.0
 
 - Optional server-side voice activity detection (Silero VAD via sherpa-onnx), off by default:
