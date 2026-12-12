@@ -22,11 +22,18 @@ VARIANT=$(opt variant "tdt-int8")
 NUM_THREADS=$(opt num_threads "4")
 MAX_SECONDS=$(opt max_seconds "30")
 LOG_LEVEL=$(opt log_level "INFO")
+VAD=$(opt vad "false")
+VAD_SILENCE_SECONDS=$(opt vad_silence_seconds "0.7")
+
+VAD_ARGS=(--no-vad)
+if [ "${VAD}" = "true" ]; then
+    VAD_ARGS=(--vad --vad-silence-seconds "${VAD_SILENCE_SECONDS}")
+fi
 
 MODEL_DIR=/data/models
 mkdir -p "${MODEL_DIR}"
 
-echo "wyoming-parakeet: variant=${VARIANT} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} log_level=${LOG_LEVEL}"
+echo "wyoming-parakeet: variant=${VARIANT} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} vad=${VAD} vad_silence_seconds=${VAD_SILENCE_SECONDS} log_level=${LOG_LEVEL}"
 echo "wyoming-parakeet: model_dir=${MODEL_DIR} (arch=$(uname -m))"
 
 # Announce ourselves to the supervisor once the listener is up. Failure is
@@ -68,4 +75,5 @@ exec python3 -m wyoming_parakeet \
     --variant "${VARIANT}" \
     --num-threads "${NUM_THREADS}" \
     --max-seconds "${MAX_SECONDS}" \
+    "${VAD_ARGS[@]}" \
     --log-level "${LOG_LEVEL}"

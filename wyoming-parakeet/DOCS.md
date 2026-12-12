@@ -11,6 +11,8 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 | `variant` | see [Models](#models) | `tdt-int8` | Which model to run. |
 | `num_threads` | int 1–4 | `4` | sherpa-onnx CPU threads. Use 4 on a Pi 4; lower it if Home Assistant gets starved. |
 | `max_seconds` | int 5–120 | `30` | Longest accepted utterance. Anything longer returns an empty transcript instead of blocking the CPU. |
+| `vad` | bool | `false` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
+| `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. |
 | `log_level` | `DEBUG`, `INFO`, `WARNING`, `ERROR` | `INFO` | Log verbosity. `DEBUG` logs every Wyoming event. |
 
 ## Models
@@ -31,6 +33,36 @@ Home Assistant only offers a speech-to-text engine for pipelines whose language 
 supports, so after switching `variant`, reload the Wyoming integration entry for
 `parakeet-onnx` (*Settings → Devices & services → Wyoming Protocol → ⋮ → Reload*) so
 it picks up the new language list.
+
+## Voice activity detection
+
+Off by default: Home Assistant detects when you stop talking and then sends the audio.
+
+With `vad: true` the add-on does it instead, with Silero VAD:
+
+- It tells Home Assistant it handles end-of-speech itself (`requires_external_vad: false`), so
+  Home Assistant stops running its own detection for this engine.
+- While you speak it sends the Wyoming events `voice-started` and `voice-stopped` (with
+  millisecond timestamps), so any Wyoming client can follow along.
+- After `vad_silence_seconds` of silence it transcribes and returns the text right away. Like
+  Home Assistant's own detection, a command lasts at least one second, so a short pause right
+  after the first word does not cut it off.
+- If nobody starts speaking within 8 seconds, it returns an empty result.
+- A satellite's *Finished speaking detection* setting, if Home Assistant passes it on, overrides
+  the silence length: *relaxed* = 1.25 s, *aggressive* = 0.25 s, *default* = your
+  `vad_silence_seconds`.
+
+The small Silero model (0.6 MB) is downloaded once into `/data/models`.
+
+After switching `vad` on or off, reload the Wyoming integration entry for `parakeet-onnx`
+(*Settings → Devices & services → Wyoming Protocol → ⋮ → Reload*) so Home Assistant picks up the
+change.
+
+**Older Home Assistant versions:** before the fix for
+[home-assistant/core#178614](https://github.com/home-assistant/core/issues/178614) (closed October
+2026), Home Assistant did not tell satellites that speech had ended when the speech-to-text engine
+detected it. If your satellite keeps listening after the reply, update Home Assistant or set `vad`
+back to `false`.
 
 ## Port
 
@@ -73,5 +105,7 @@ port 10300.
   `parakeet-v3-int8` needs about 1 GB on its own; use a 4 GB Pi or `canary-int8`.
 - **Wrong language**: `tdt-*` and `ctc-*` are English-only. Use `parakeet-v3-int8` or
   `canary-int8`, then reload the integration (see [Models](#models)).
+- **Commands get cut off mid-sentence with `vad` on**: raise `vad_silence_seconds` (try 1.0).
+- **Waits too long after you stop talking with `vad` on**: lower `vad_silence_seconds`.
 - **`parakeet-onnx` missing from a non-English pipeline**: the integration still has the
   old language list; reload it.

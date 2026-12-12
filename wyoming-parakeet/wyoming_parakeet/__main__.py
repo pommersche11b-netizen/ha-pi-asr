@@ -15,6 +15,7 @@ from wyoming.server import AsyncTcpServer
 from . import __version__
 from .handler import ParakeetAsrHandler
 from .protocols import Transcriber
+from .vad import VadPool
 
 _LOGGER = logging.getLogger("wyoming_parakeet")
 
@@ -24,6 +25,7 @@ WARMUP_RATE = 16000
 
 def build_parser() -> argparse.ArgumentParser:
     from .models import DEFAULT_VARIANT, VARIANTS
+    from .vad import DEFAULT_SILENCE_SECONDS
 
     parser = argparse.ArgumentParser(
         prog="wyoming_parakeet",
@@ -46,6 +48,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--max-seconds", type=float, default=30.0, help="longest accepted utterance"
+    )
+    parser.add_argument(
+        "--vad",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="detect end of speech here (Silero VAD) instead of in the client",
+    )
+    parser.add_argument(
+        "--vad-silence-seconds",
+        type=float,
+        default=DEFAULT_SILENCE_SECONDS,
+        help="seconds of silence that end a voice command (with --vad)",
     )
     parser.add_argument(
         "--download",
@@ -87,6 +101,7 @@ async def serve(
     variant: str,
     version: str = __version__,
     lock: asyncio.Lock | None = None,
+    vad_pool: VadPool | None = None,
 ) -> None:
     host, port = _split_uri(uri)
     lock = lock if lock is not None else asyncio.Lock()
@@ -97,9 +112,15 @@ async def serve(
         variant=variant,
         version=version,
         lock=lock,
+        vad_pool=vad_pool,
     )
     server = AsyncTcpServer(host=host, port=port)
-    _LOGGER.info("listening on %s (variant=%s)", uri, variant)
+    _LOGGER.info(
+        "listening on %s (variant=%s, vad=%s)",
+        uri,
+        variant,
+        f"on, {vad_pool.silence_seconds:g}s silence" if vad_pool else "off",
+    )
     await server.run(handler_factory)
 
 
@@ -114,9 +135,22 @@ def main(argv: list[str] | None = None) -> int:
     from .download import ensure_model
     from .models import load_recognizer
 
+    if args.vad and not 0.05 <= args.vad_silence_seconds <= 10:
+        _LOGGER.error("--vad-silence-seconds must be between 0.05 and 10")
+        return 2
+
+    vad_pool: VadPool | None = None
     try:
         path = ensure_model(args.model_dir, args.variant, allow_download=args.download)
         transcriber = load_recognizer(path, args.variant, args.num_threads)
+        if args.vad:
+            from .vad import ensure_vad_model
+
+            vad_model = ensure_vad_model(args.model_dir, allow_download=args.download)
+            vad_pool = VadPool(
+                vad_model, args.vad_silence_seconds, max_speech_seconds=args.max_seconds
+            )
+            vad_pool.release(vad_pool.acquire())  # build one now, not on first use
     except Exception:  # noqa: BLE001 - model problems are fatal; HA restarts the add-on
         _LOGGER.exception("failed to prepare %s recognizer", args.variant)
         return 1
@@ -133,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
                 transcriber,
                 max_seconds=args.max_seconds,
                 variant=args.variant,
+                vad_pool=vad_pool,
             )
         )
     except KeyboardInterrupt:

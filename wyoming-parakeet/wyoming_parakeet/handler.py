@@ -2,8 +2,10 @@
 
 One handler instance is created per TCP connection.  Audio is buffered between
 ``audio-start`` and ``audio-stop`` and decoded as one batch: Parakeet is a
-non-streaming model and Home Assistant Assist already does VAD, so a full
-utterance per request is exactly what arrives.
+non-streaming model.  End of speech comes either from the client (Home
+Assistant's own VAD, then ``audio-stop``) or, with ``--vad``, from Silero VAD
+here: ``voice-started`` / ``voice-stopped`` are sent and the transcript goes
+out as soon as the speaker falls silent.
 """
 
 from __future__ import annotations
@@ -11,16 +13,19 @@ from __future__ import annotations
 import asyncio
 import logging
 
+import numpy as np
 from wyoming.asr import Transcript
 from wyoming.audio import AudioChunk, AudioStart
 from wyoming.event import Event
 from wyoming.info import AsrModel, AsrProgram, Attribution, Info
 from wyoming.server import AsyncEventHandler
+from wyoming.vad import VoiceStarted, VoiceStopped
 
 from . import __version__
 from .audio import pcm_to_float32
 from .models import get_variant, model_display_name, resolve_language
 from .protocols import Transcriber
+from .vad import VAD_SAMPLE_RATE, Endpointer, VadPool, silence_for
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,8 +33,13 @@ PROGRAM_NAME = "parakeet-onnx"
 PROGRAM_DESCRIPTION = "NVIDIA Parakeet / Canary speech-to-text (sherpa-onnx)"
 _PROGRAM_URL = "https://github.com/k2-fsa/sherpa-onnx"
 
+#: With server-side VAD, give up if nobody starts speaking within this long.
+NO_SPEECH_SECONDS = 8.0
 
-def build_info(version: str = __version__, variant: str = "tdt-int8") -> Info:
+
+def build_info(
+    version: str = __version__, variant: str = "tdt-int8", vad: bool = False
+) -> Info:
     """Describe the service the way Home Assistant expects."""
     spec = get_variant(variant)
     return Info(
@@ -53,6 +63,7 @@ def build_info(version: str = __version__, variant: str = "tdt-int8") -> Info:
                     )
                 ],
                 supports_transcript_streaming=False,
+                requires_external_vad=not vad,
             )
         ]
     )
@@ -72,6 +83,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
         variant: str = "tdt-int8",
         version: str = __version__,
         lock: asyncio.Lock | None = None,
+        vad_pool: VadPool | None = None,
+        no_speech_seconds: float = NO_SPEECH_SECONDS,
     ) -> None:
         super().__init__(reader, writer)
         self._transcriber = transcriber
@@ -90,22 +103,38 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._too_long = False
         self._requested_language: str | None = None
 
+        self._vad_pool = vad_pool
+        self._no_speech_seconds = no_speech_seconds
+        self._silence_seconds: float | None = None
+        self._endpointer: Endpointer | None = None
+        self._answered = False
+        self._vad_carry = b""  # partial PCM frame left over from the last chunk
+        self._clock_ms: int | None = None  # client timestamp of the first chunk
+        self._start_ms: int | None = None  # audio-start timestamp, as a fallback
+
     # ------------------------------------------------------------------
     # Event handling
     # ------------------------------------------------------------------
 
     async def handle_event(self, event: Event) -> bool:
         if event.type == "describe":
-            info_event = build_info(self._version, self._variant).event()
+            info_event = build_info(
+                self._version, self._variant, vad=self._vad_pool is not None
+            ).event()
             _LOGGER.debug("sending info: %s", info_event.data)
             await self.write_event(info_event)
             return True
 
         if event.type == "transcribe":
+            self._release_vad()
             self._reset()
-            self._requested_language = (
-                event.data.get("language") if event.data else None
-            )
+            data = event.data or {}
+            self._requested_language = data.get("language")
+            self._answered = False
+            if self._vad_pool is not None:
+                self._silence_seconds = silence_for(
+                    data.get("vad_sensitivity"), self._vad_pool.silence_seconds
+                )
             _LOGGER.debug(
                 "transcribe requested (language=%s)", self._requested_language
             )
@@ -118,6 +147,9 @@ class ParakeetAsrHandler(AsyncEventHandler):
             self._width = audio_start.width or 2
             self._channels = audio_start.channels or 1
             self._have_format = True
+            self._start_ms = audio_start.timestamp
+            self._answered = False
+            await self._start_vad()
             if (self._rate, self._width, self._channels) != (16000, 2, 1):
                 _LOGGER.warning(
                     "unusual audio format rate=%s width=%s channels=%s "
@@ -129,13 +161,17 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return True
 
         if event.type == "audio-chunk":
+            if self._too_long or self._answered:
+                return True
             if not self._have_format:
                 _LOGGER.debug("audio-chunk before audio-start; ignoring")
                 return True
-            if self._too_long:
-                return True
 
-            self._pcm.extend(AudioChunk.from_event(event).audio)
+            chunk = AudioChunk.from_event(event)
+            audio = chunk.audio
+            if self._clock_ms is None:
+                self._clock_ms = chunk.timestamp or self._start_ms or 0
+            self._pcm.extend(audio)
 
             bytes_per_second = self._rate * self._width * self._channels
             if bytes_per_second > 0:
@@ -148,12 +184,20 @@ class ParakeetAsrHandler(AsyncEventHandler):
                         duration,
                     )
                     self._too_long = True
+                    if self._vad_pool is not None:
+                        # The client may never send audio-stop; answer now.
+                        await self._answer("")
+                    return True
+
+            if self._endpointer is not None:
+                await self._run_vad(audio)
             return True
 
         if event.type == "audio-stop":
-            language = resolve_language(self._variant, self._requested_language)
-            text = await self._finish(language)
-            await self.write_event(Transcript(text=text, language=language).event())
+            if self._answered:
+                self._reset()
+                return True
+            await self._answer(None)
             return True
 
         _LOGGER.debug("ignoring unsupported event type: %s", event.type)
@@ -163,7 +207,94 @@ class ParakeetAsrHandler(AsyncEventHandler):
     # Internals
     # ------------------------------------------------------------------
 
+    async def disconnect(self) -> None:
+        self._release_vad()
+
+    async def _answer(self, text: str | None) -> None:
+        """Send the one transcript for this stream; ``None`` means decode now."""
+        endpointer = self._endpointer
+        if endpointer is not None and endpointer.in_voice:
+            await self.write_event(
+                VoiceStopped(
+                    timestamp=self._stamp(int(endpointer.seconds * 1000))
+                ).event()
+            )
+        self._release_vad()
+        self._answered = True
+        self._silence_seconds = None  # a bare audio-start next uses the default
+        language = resolve_language(self._variant, self._requested_language)
+        if text is None:
+            text = await self._finish(language)
+        else:
+            self._reset()
+        await self.write_event(Transcript(text=text, language=language).event())
+
+    async def _start_vad(self) -> None:
+        self._release_vad()
+        if self._vad_pool is None:
+            return
+        if self._width not in (2, 4):
+            _LOGGER.warning(
+                "VAD cannot read %d-byte samples; only max_seconds ends this stream",
+                self._width,
+            )
+            return
+        self._endpointer = await asyncio.to_thread(
+            self._vad_pool.acquire, self._silence_seconds
+        )
+
+    def _release_vad(self) -> None:
+        if self._endpointer is not None and self._vad_pool is not None:
+            self._vad_pool.release(self._endpointer)
+        self._endpointer = None
+
+    async def _run_vad(self, audio: bytes) -> None:
+        endpointer = self._endpointer
+        assert endpointer is not None
+        frame = self._width * self._channels
+        data = self._vad_carry + audio
+        usable = len(data) - (len(data) % frame)
+        self._vad_carry = data[usable:]
+        try:
+            samples = pcm_to_float32(data[:usable], self._width, self._channels)
+        except ValueError:
+            return
+        if self._rate != VAD_SAMPLE_RATE and samples.size:
+            count = max(1, round(samples.size * VAD_SAMPLE_RATE / self._rate))
+            samples = np.interp(
+                np.linspace(0, samples.size - 1, count),
+                np.arange(samples.size),
+                samples,
+            ).astype(np.float32)
+
+        for vad_event in endpointer.process(samples):
+            stamp = self._stamp(vad_event.timestamp_ms)
+            if vad_event.kind == "started":
+                _LOGGER.debug("voice started at %d ms", stamp)
+                await self.write_event(VoiceStarted(timestamp=stamp).event())
+                continue
+            _LOGGER.debug("voice stopped at %d ms", stamp)
+            await self.write_event(VoiceStopped(timestamp=stamp).event())
+            # Decode only up to the detected end, even if a big chunk ran past it.
+            end = int(vad_event.timestamp_ms * self._rate / 1000) * frame
+            del self._pcm[end:]
+            await self._answer(None)
+            return
+        if (
+            not endpointer.heard_speech
+            and endpointer.seconds >= self._no_speech_seconds
+        ):
+            _LOGGER.info(
+                "no speech within %.0f s; ending stream", self._no_speech_seconds
+            )
+            await self._answer("")
+
+    def _stamp(self, stream_ms: int) -> int:
+        return (self._clock_ms or 0) + stream_ms
+
     def _reset(self) -> None:
+        self._vad_carry = b""
+        self._clock_ms = None
         self._pcm = bytearray()
         self._have_format = False
         self._too_long = False

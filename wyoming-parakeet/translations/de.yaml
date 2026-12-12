@@ -1,0 +1,24 @@
+configuration:
+  variant:
+    name: Modell
+    description: >-
+      tdt-int8 / ctc-int8 / *-fp32: Englisch. parakeet-v3-int8: 25 europäische Sprachen
+      (automatisch erkannt, ~1 GB RAM). canary-int8: Englisch, Deutsch, Spanisch, Französisch.
+  num_threads:
+    name: CPU-Threads
+    description: Threads für die Transkription (4 auf einem Raspberry Pi 4).
+  max_seconds:
+    name: Maximale Länge einer Äußerung
+    description: Längere Aufnahmen ergeben ein leeres Transkript.
+  vad:
+    name: Sprachaktivitätserkennung
+    description: >-
+      Das Ende der Sprache in diesem Add-on erkennen (Silero VAD) statt in Home Assistant.
+      Das Transkript kommt, sobald du aufhörst zu sprechen.
+  vad_silence_seconds:
+    name: Sekunden Stille
+    description: >-
+      Wie lange du schweigen musst, bis der Befehl als beendet gilt (bei aktiver
+      Sprachaktivitätserkennung). Standard in Home Assistant: 0,7.
+  log_level:
+    name: Protokollstufe

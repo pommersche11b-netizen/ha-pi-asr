@@ -1,0 +1,226 @@
+"""Server-side voice activity detection (Silero VAD via sherpa-onnx).
+
+When enabled, the add-on tells Home Assistant it detects the end of speech
+itself (``requires_external_vad: false``).  Each audio stream is scored as it
+arrives; ``voice-started`` / ``voice-stopped`` events are sent to the client and
+the transcript is returned as soon as the speaker has been silent for
+``silence_seconds``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import tempfile
+import threading
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+_LOGGER = logging.getLogger(__name__)
+
+VAD_SAMPLE_RATE = 16000
+VAD_FILE = "silero_vad.onnx"
+VAD_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+)
+VAD_SHA256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+
+DEFAULT_SILENCE_SECONDS = 0.7
+MIN_SPEECH_SECONDS = 0.25
+SPEECH_THRESHOLD = 0.5
+
+#: Home Assistant's own seconds-of-silence for the per-satellite
+#: "finished speaking detection" levels (assist_pipeline/vad.py).  "default"
+#: maps to the configured ``vad_silence_seconds`` instead.
+SENSITIVITY_SECONDS = {"relaxed": 1.25, "aggressive": 0.25}
+
+
+def silence_for(sensitivity: str | None, configured: float) -> float:
+    """Seconds of silence that end a command for a requested sensitivity."""
+    level = str(sensitivity).lower() if sensitivity is not None else "default"
+    # Relaxed never waits less, and aggressive never more, than the configured value.
+    if level == "relaxed":
+        return max(SENSITIVITY_SECONDS["relaxed"], configured)
+    if level == "aggressive":
+        return min(SENSITIVITY_SECONDS["aggressive"], configured)
+    return configured
+
+
+def ensure_vad_model(model_dir: Path, allow_download: bool = True) -> Path:
+    """Return the Silero model path, downloading and verifying it if missing."""
+    target = Path(model_dir) / VAD_FILE
+    if target.is_file():
+        return target
+    if not allow_download:
+        raise FileNotFoundError(f"{target} missing and downloads are disabled")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".vad-", dir=target.parent)
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        _LOGGER.info("downloading %s", VAD_URL)
+        with urllib.request.urlopen(VAD_URL, timeout=60) as response:
+            data = response.read()
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != VAD_SHA256:
+            raise ValueError(
+                f"SHA-256 mismatch for {VAD_FILE}: expected {VAD_SHA256}, got {actual}"
+            )
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return target
+
+
+@dataclass
+class VadEvent:
+    """``started`` or ``stopped``, ``timestamp_ms`` after the stream began."""
+
+    kind: str
+    timestamp_ms: int
+
+
+#: Silero scores fixed 512-sample windows; feeding sherpa larger blocks makes it
+#: report one aggregate state per call and miss the end of speech.
+WINDOW = 512
+
+#: Like Home Assistant's command_seconds: a command lasts at least this long
+#: (from detected speech start, silence included), so a pause right after the
+#: first word does not end it.
+MIN_COMMAND_SECONDS = 1.0
+
+
+class Endpointer:
+    """Turn a 16 kHz float32 stream into speech start/stop events."""
+
+    def __init__(
+        self,
+        detector,
+        silence_seconds: float,
+        min_command_seconds: float = MIN_COMMAND_SECONDS,
+    ) -> None:
+        self._detector = detector
+        self.silence_seconds = silence_seconds
+        self._min_command = int(min_command_seconds * VAD_SAMPLE_RATE)
+        self.reset()
+
+    def reset(self) -> None:
+        self._detector.reset()
+        self._pending = np.zeros(0, dtype=np.float32)
+        self._samples = 0
+        self._speaking = False
+        self._started_at: int | None = None
+        self._stop_at: int | None = None
+        self.stopped_at: int | None = None
+
+    @property
+    def seconds(self) -> float:
+        return self._samples / VAD_SAMPLE_RATE
+
+    @property
+    def heard_speech(self) -> bool:
+        return self._started_at is not None
+
+    @property
+    def in_voice(self) -> bool:
+        """``voice-started`` was reported and ``voice-stopped`` was not."""
+        return self._started_at is not None and self.stopped_at is None
+
+    def process(self, samples: np.ndarray) -> list[VadEvent]:
+        """Feed samples; return the start/stop transitions they caused.
+
+        After ``stopped`` the stream is over: later calls return nothing.
+        """
+        if self.stopped_at is not None or samples.size == 0:
+            return []
+        buffer = np.concatenate((self._pending, samples.astype(np.float32)))
+        events: list[VadEvent] = []
+        offset = 0
+        while offset + WINDOW <= buffer.size:
+            self._detector.accept_waveform(buffer[offset : offset + WINDOW])
+            offset += WINDOW
+            self._samples += WINDOW
+            speaking = bool(self._detector.is_speech_detected())
+            while not self._detector.empty():
+                self._detector.pop()
+
+            if speaking and not self._speaking:
+                if self._stop_at is not None:
+                    self._stop_at = None  # resumed inside the minimum command time
+                elif self._started_at is None:
+                    self._started_at = self._samples
+                    events.append(VadEvent("started", self._ms(self._samples)))
+            elif self._speaking and not speaking:
+                self._stop_at = self._samples
+            self._speaking = speaking
+
+            if (
+                self._stop_at is not None
+                and self._started_at is not None
+                and self._samples - self._started_at >= self._min_command
+            ):
+                self.stopped_at = self._stop_at
+                events.append(VadEvent("stopped", self._ms(self._stop_at)))
+                self._pending = np.zeros(0, dtype=np.float32)
+                return events
+        self._pending = buffer[offset:].copy()
+        return events
+
+    def _ms(self, samples: int) -> int:
+        return samples * 1000 // VAD_SAMPLE_RATE
+
+
+class VadPool:
+    """Reuse Silero detectors across requests; building one costs ~0.1-0.4 s."""
+
+    #: Idle detectors kept per silence value; more are built on demand.
+    MAX_IDLE = 2
+
+    def __init__(
+        self, model: Path, silence_seconds: float, max_speech_seconds: float = 30.0
+    ) -> None:
+        self._model = str(model)
+        self.silence_seconds = silence_seconds
+        # sherpa defaults this to 20 s, then quietly ends speech after 0.1 s of
+        # silence; keep it beyond the handler's own max_seconds cap.
+        self._max_speech = max_speech_seconds + 5.0
+        self._idle: dict[float, list[Endpointer]] = {}
+        self._mutex = threading.Lock()
+
+    def _build(self, silence_seconds: float) -> Endpointer:
+        import sherpa_onnx
+
+        config = sherpa_onnx.VadModelConfig()
+        config.silero_vad.model = self._model
+        config.silero_vad.min_silence_duration = silence_seconds
+        config.silero_vad.min_speech_duration = MIN_SPEECH_SECONDS
+        config.silero_vad.threshold = SPEECH_THRESHOLD
+        config.silero_vad.max_speech_duration = self._max_speech
+        config.sample_rate = VAD_SAMPLE_RATE
+        config.num_threads = 1
+        detector = sherpa_onnx.VoiceActivityDetector(
+            config, buffer_size_in_seconds=self._max_speech + 5.0
+        )
+        return Endpointer(detector, silence_seconds)
+
+    def acquire(self, silence_seconds: float | None = None) -> Endpointer:
+        silence = round(silence_seconds or self.silence_seconds, 3)
+        with self._mutex:
+            idle = self._idle.get(silence)
+            endpointer = idle.pop() if idle else None
+        if endpointer is None:
+            endpointer = self._build(silence)
+        endpointer.reset()
+        return endpointer
+
+    def release(self, endpointer: Endpointer) -> None:
+        with self._mutex:
+            idle = self._idle.setdefault(endpointer.silence_seconds, [])
+            if len(idle) < self.MAX_IDLE:
+                idle.append(endpointer)

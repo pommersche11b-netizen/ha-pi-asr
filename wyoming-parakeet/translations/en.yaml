@@ -1,0 +1,24 @@
+configuration:
+  variant:
+    name: Model
+    description: >-
+      tdt-int8 / ctc-int8 / *-fp32: English. parakeet-v3-int8: 25 European languages
+      (auto-detected, ~1 GB RAM). canary-int8: English, German, Spanish, French.
+  num_threads:
+    name: CPU threads
+    description: Threads used for transcription (4 on a Raspberry Pi 4).
+  max_seconds:
+    name: Maximum utterance length
+    description: Longer audio returns an empty transcript.
+  vad:
+    name: Voice activity detection
+    description: >-
+      Detect the end of speech in this add-on (Silero VAD) instead of in Home Assistant.
+      The transcript is returned as soon as you stop talking.
+  vad_silence_seconds:
+    name: Seconds of silence
+    description: >-
+      How long you must be silent before the command counts as finished (with voice
+      activity detection on). Home Assistant's default is 0.7.
+  log_level:
+    name: Log level
