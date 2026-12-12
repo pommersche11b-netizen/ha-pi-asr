@@ -20,5 +20,24 @@ configuration:
     description: >-
       How long you must be silent before the command counts as finished (with voice
       activity detection on). Home Assistant's default is 0.7.
+  voice_lock:
+    name: Voice lock
+    description: >-
+      Only transcribe your voice. The next commands after switching this on are used to
+      learn it; after that, other voices get an empty result.
+  voice_lock_samples:
+    name: Voice lock samples
+    description: >-
+      How many of your next commands (at least 1 second each) are used to learn your voice.
+  voice_lock_threshold:
+    name: Voice lock strictness
+    description: >-
+      Minimum similarity to your voice, 0 to 1. Higher rejects more strangers but also
+      more of your own commands. Default 0.5.
+  voice_lock_reset:
+    name: Re-learn voice
+    description: >-
+      Forget the learned voice at the next start and learn it again from the next
+      commands. Switch it off again afterwards.
   log_level:
     name: Log level

@@ -7,6 +7,7 @@ import asyncio
 import functools
 import logging
 import sys
+from pathlib import Path
 from urllib.parse import urlparse
 
 import numpy as np
@@ -16,6 +17,13 @@ from . import __version__
 from .handler import ParakeetAsrHandler
 from .protocols import Transcriber
 from .vad import VadPool
+from .voicelock import (
+    DEFAULT_SAMPLES,
+    DEFAULT_THRESHOLD,
+    PROFILE_FILE,
+    VoiceLock,
+    ensure_speaker_model,
+)
 
 _LOGGER = logging.getLogger("wyoming_parakeet")
 
@@ -62,6 +70,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="seconds of silence that end a voice command (with --vad)",
     )
     parser.add_argument(
+        "--voice-lock",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="only transcribe the enrolled voice (speaker verification)",
+    )
+    parser.add_argument(
+        "--voice-lock-samples",
+        type=int,
+        default=DEFAULT_SAMPLES,
+        help="commands used to enrol the voice after the lock is switched on or reset",
+    )
+    parser.add_argument(
+        "--voice-lock-threshold",
+        type=float,
+        default=DEFAULT_THRESHOLD,
+        help="minimum similarity (0-1) to the enrolled voice",
+    )
+    parser.add_argument(
+        "--voice-lock-reset",
+        action="store_true",
+        help="delete the enrolled voice at startup and enrol again",
+    )
+    parser.add_argument(
         "--download",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -102,6 +133,7 @@ async def serve(
     version: str = __version__,
     lock: asyncio.Lock | None = None,
     vad_pool: VadPool | None = None,
+    voice_lock: VoiceLock | None = None,
 ) -> None:
     host, port = _split_uri(uri)
     lock = lock if lock is not None else asyncio.Lock()
@@ -113,15 +145,25 @@ async def serve(
         version=version,
         lock=lock,
         vad_pool=vad_pool,
+        voice_lock=voice_lock,
     )
     server = AsyncTcpServer(host=host, port=port)
     _LOGGER.info(
-        "listening on %s (variant=%s, vad=%s)",
+        "listening on %s (variant=%s, vad=%s, voice lock=%s)",
         uri,
         variant,
         f"on, {vad_pool.silence_seconds:g}s silence" if vad_pool else "off",
+        _lock_state(voice_lock),
     )
     await server.run(handler_factory)
+
+
+def _lock_state(lock: VoiceLock | None) -> str:
+    if lock is None:
+        return "off"
+    if lock.enrolled:
+        return f"on, enrolled, threshold {lock.threshold:g}"
+    return f"on, enrolling {lock.enrolled_count}/{lock.samples}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -139,7 +181,14 @@ def main(argv: list[str] | None = None) -> int:
         _LOGGER.error("--vad-silence-seconds must be between 0.05 and 10")
         return 2
 
+    if args.voice_lock and not (
+        1 <= args.voice_lock_samples <= 20 and 0.0 < args.voice_lock_threshold < 1.0
+    ):
+        _LOGGER.error("--voice-lock-samples must be 1-20 and threshold between 0 and 1")
+        return 2
+
     vad_pool: VadPool | None = None
+    voice_lock: VoiceLock | None = None
     try:
         path = ensure_model(args.model_dir, args.variant, allow_download=args.download)
         transcriber = load_recognizer(path, args.variant, args.num_threads)
@@ -151,6 +200,19 @@ def main(argv: list[str] | None = None) -> int:
                 vad_model, args.vad_silence_seconds, max_speech_seconds=args.max_seconds
             )
             vad_pool.release(vad_pool.acquire())  # build one now, not on first use
+        if args.voice_lock:
+            speaker_model = ensure_speaker_model(
+                args.model_dir, allow_download=args.download
+            )
+            voice_lock = VoiceLock(
+                Path(args.model_dir) / PROFILE_FILE,
+                samples=args.voice_lock_samples,
+                threshold=args.voice_lock_threshold,
+                model=speaker_model,
+                num_threads=args.num_threads,
+            )
+            if args.voice_lock_reset:
+                voice_lock.reset()
     except Exception:  # noqa: BLE001 - model problems are fatal; HA restarts the add-on
         _LOGGER.exception("failed to prepare %s recognizer", args.variant)
         return 1
@@ -168,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_seconds=args.max_seconds,
                 variant=args.variant,
                 vad_pool=vad_pool,
+                voice_lock=voice_lock,
             )
         )
     except KeyboardInterrupt:

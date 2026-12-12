@@ -30,10 +30,22 @@ if [ "${VAD}" = "true" ]; then
     VAD_ARGS=(--vad --vad-silence-seconds "${VAD_SILENCE_SECONDS}")
 fi
 
+VOICE_LOCK=$(opt voice_lock "false")
+VOICE_LOCK_SAMPLES=$(opt voice_lock_samples "3")
+VOICE_LOCK_THRESHOLD=$(opt voice_lock_threshold "0.5")
+VOICE_LOCK_RESET=$(opt voice_lock_reset "false")
+LOCK_ARGS=(--no-voice-lock)
+if [ "${VOICE_LOCK}" = "true" ]; then
+    LOCK_ARGS=(--voice-lock --voice-lock-samples "${VOICE_LOCK_SAMPLES}" --voice-lock-threshold "${VOICE_LOCK_THRESHOLD}")
+    if [ "${VOICE_LOCK_RESET}" = "true" ]; then
+        LOCK_ARGS+=(--voice-lock-reset)
+    fi
+fi
+
 MODEL_DIR=/data/models
 mkdir -p "${MODEL_DIR}"
 
-echo "wyoming-parakeet: variant=${VARIANT} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} vad=${VAD} vad_silence_seconds=${VAD_SILENCE_SECONDS} log_level=${LOG_LEVEL}"
+echo "wyoming-parakeet: variant=${VARIANT} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} vad=${VAD} vad_silence_seconds=${VAD_SILENCE_SECONDS} voice_lock=${VOICE_LOCK} voice_lock_samples=${VOICE_LOCK_SAMPLES} voice_lock_threshold=${VOICE_LOCK_THRESHOLD} voice_lock_reset=${VOICE_LOCK_RESET} log_level=${LOG_LEVEL}"
 echo "wyoming-parakeet: model_dir=${MODEL_DIR} (arch=$(uname -m))"
 
 # Announce ourselves to the supervisor once the listener is up. Failure is
@@ -82,4 +94,5 @@ exec python3 -m wyoming_parakeet \
     --num-threads "${NUM_THREADS}" \
     --max-seconds "${MAX_SECONDS}" \
     "${VAD_ARGS[@]}" \
+    "${LOCK_ARGS[@]}" \
     --log-level "${LOG_LEVEL}"

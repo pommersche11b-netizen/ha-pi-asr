@@ -328,3 +328,27 @@ def test_split_uri() -> None:
 
 def test_transcript_event_type_is_wyoming_transcript() -> None:
     assert Transcript(text="x", language="en").event().type == "transcript"
+
+
+async def test_voice_lock_enrols_then_blocks_other_voices(tmp_path) -> None:
+    from wyoming_parakeet.voicelock import VoiceLock
+
+    voices = iter([[1.0, 0.0], [1.0, 0.1], [0.0, 1.0], [0.95, 0.05]])
+    lock = VoiceLock(
+        tmp_path / "profile.json",
+        samples=2,
+        threshold=0.5,
+        embed=lambda audio, rate: np.array(next(voices)),
+    )
+    fake = FakeTranscriber("turn on the light")
+    handler = _handler(fake, voice_lock=lock)
+
+    texts = []
+    for _ in range(4):
+        await _utterance(handler, seconds=1.5)
+        texts.append(handler.sent[-1].data["text"])
+
+    # Two enrolment commands, a stranger (blocked before decoding), then me.
+    assert texts == ["turn on the light", "turn on the light", "", "turn on the light"]
+    assert len(fake.calls) == 3
+    assert lock.enrolled

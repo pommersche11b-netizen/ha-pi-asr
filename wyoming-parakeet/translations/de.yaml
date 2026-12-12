@@ -20,5 +20,25 @@ configuration:
     description: >-
       Wie lange du schweigen musst, bis der Befehl als beendet gilt (bei aktiver
       Sprachaktivitätserkennung). Standard in Home Assistant: 0,7.
+  voice_lock:
+    name: Stimmsperre
+    description: >-
+      Nur deine Stimme transkribieren. Die nächsten Befehle nach dem Einschalten werden
+      zum Lernen deiner Stimme genutzt; danach liefern andere Stimmen ein leeres Ergebnis.
+  voice_lock_samples:
+    name: Lernbefehle für die Stimmsperre
+    description: >-
+      Wie viele deiner nächsten Befehle (je mindestens 1 Sekunde) zum Lernen deiner Stimme
+      genutzt werden.
+  voice_lock_threshold:
+    name: Strenge der Stimmsperre
+    description: >-
+      Mindestähnlichkeit zu deiner Stimme, 0 bis 1. Höher weist mehr Fremde ab, aber auch
+      mehr deiner eigenen Befehle. Standard 0,5.
+  voice_lock_reset:
+    name: Stimme neu lernen
+    description: >-
+      Die gelernte Stimme beim nächsten Start vergessen und aus den nächsten Befehlen neu
+      lernen. Danach wieder ausschalten.
   log_level:
     name: Protokollstufe
