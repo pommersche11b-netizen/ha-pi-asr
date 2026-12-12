@@ -16,7 +16,17 @@ from pathlib import Path
 
 import yaml
 
-REQUIRED = ("name", "version", "slug", "description", "arch", "startup", "boot", "options", "schema")
+REQUIRED = (
+    "name",
+    "version",
+    "slug",
+    "description",
+    "arch",
+    "startup",
+    "boot",
+    "options",
+    "schema",
+)
 ALLOWED_ARCH = {"aarch64", "amd64", "armv7", "armhf", "i386"}
 OPTIONAL = {
     "init",
