@@ -28,10 +28,21 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 | `tdt-fp32`, `ctc-fp32` | English | ~450 MB | more | Full precision; rarely worth it on a Pi. |
 | `parakeet-v3-int8` | 25 European languages | 487 MB | ~920 MB | Detects the spoken language itself. About 1.6x slower than `tdt-int8`. |
 | `canary-int8` | English, German, Spanish, French | 154 MB | ~430 MB | Uses the Assist pipeline's language. About 2.6x slower than `tdt-int8`. |
+| `nemotron-int8` | English | 464 MB | ~950 MB | Streaming: transcribes while you speak. About 17x the compute of `tdt-int8`; **too slow for a Pi 4** (see below). |
 
 `parakeet-v3-int8` languages: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian,
 Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish,
 Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian, Ukrainian.
+
+**`nemotron-int8`** (NVIDIA Nemotron Speech Streaming 0.6B, 560 ms chunks) decodes each
+half second of audio as it arrives, so the transcript is ready about 0.15 s after you stop
+talking, however long the command was. That only helps if the CPU keeps up with real time.
+Measured on an x86 desktop CPU it uses 0.22 s of compute per second of audio, against
+0.013 s for `tdt-int8` and 0.04 s for `parakeet-v3-int8`. A Pi 4 is roughly 8–10 times
+slower, so there it would fall behind and answer *later* than `tdt-int8`. Use it on an x86
+machine or a Pi 5; on a Pi 4, `tdt-int8` with `vad` on is faster. The log shows whether
+it keeps up: `decode … ms after speech + … ms while speaking, RTF …`, where an RTF above
+1.0 means it is falling behind. There is no smaller Nemotron streaming model.
 
 Home Assistant only offers a speech-to-text engine for pipelines whose language it
 supports, so after switching `variant`, reload the Wyoming integration entry for

@@ -189,7 +189,10 @@ def test_variant_table_matches_spec() -> None:
         "ctc-fp32",
         "parakeet-v3-int8",
         "canary-int8",
+        "nemotron-int8",
     }
+    assert models.VARIANTS["nemotron-int8"].kind == "streaming"
+    assert models.VARIANTS["nemotron-int8"].sha256.startswith("78e2b79f")
     assert models.VARIANTS["parakeet-v3-int8"].sha256.startswith("1495e91b")
     assert models.VARIANTS["canary-int8"].sha256.startswith("7a38ed8b")
     assert models.VARIANTS["canary-int8"].kind == "canary"

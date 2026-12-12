@@ -63,6 +63,7 @@ def _model_ready(variant: str) -> bool:
         ("parakeet-v3-int8", "de.wav", "de", ("wurst",)),
         ("canary-int8", "de.wav", "de", ("wurst",)),
         ("canary-int8", "en.wav", "en", ("country",)),
+        ("nemotron-int8", "0.wav", "en", ("nightfall", "lamps")),
     ],
 )
 async def test_server_transcribes_test_wav(

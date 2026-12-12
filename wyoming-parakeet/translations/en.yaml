@@ -4,6 +4,7 @@ configuration:
     description: >-
       tdt-int8 / ctc-int8 / *-fp32: English. parakeet-v3-int8: 25 European languages
       (auto-detected, ~1 GB RAM). canary-int8: English, German, Spanish, French.
+      nemotron-int8: English, streaming; too slow for a Pi 4.
   num_threads:
     name: CPU threads
     description: Threads used for transcription (4 on a Raspberry Pi 4).

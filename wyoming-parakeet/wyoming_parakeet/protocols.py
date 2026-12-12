@@ -28,3 +28,16 @@ class Transcriber(Protocol):
     ) -> str:
         """Return the transcript for ``samples``; empty string if there is none."""
         ...
+
+
+class StreamSession(Protocol):
+    """An utterance decoded while it arrives (streaming models only).
+
+    A transcriber that streams also has ``start_stream() -> StreamSession``;
+    the handler feeds each chunk with ``accept`` and calls ``finish`` once at
+    the end of speech.  Same threading rules as :class:`Transcriber`.
+    """
+
+    def accept(self, samples: np.ndarray, rate: int) -> None: ...
+
+    def finish(self) -> str: ...

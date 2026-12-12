@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+
+- New `variant: nemotron-int8`: NVIDIA Nemotron Speech Streaming 0.6B (English, 560 ms
+  chunks). It transcribes while you speak, so the transcript is ready about 0.15 s after
+  you stop. Heavy: about 17x the compute of `tdt-int8`, too slow for a Pi 4.
+- The transcript log line shows the decode time after speech and while speaking for
+  streaming models.
+
 ## 0.4.0
 
 - Voice lock (speaker verification, 3D-Speaker CAM++ via sherpa-onnx), off by default:

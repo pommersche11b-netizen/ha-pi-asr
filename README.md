@@ -40,6 +40,7 @@ Spanish and French test clips all transcribed correctly:
 |---|---|---|---|---|
 | `parakeet-v3-int8` | 25 European | 487 MB | ~920 MB | ~1.6x slower |
 | `canary-int8` | en, de, es, fr | 154 MB | ~430 MB | ~2.6x slower |
+| `nemotron-int8` | en, streaming | 464 MB | ~950 MB | ~17x compute; not for a Pi 4 |
 
 Targets on a Pi 4: RSS < 500 MB, cold start < 15 s, RTF ≤ 0.35. Run `scripts/bench.py`
 on the Pi to get the real numbers.
@@ -100,5 +101,7 @@ wyoming-parakeet/                   the add-on
 Code here: MIT. Models: NVIDIA Parakeet TDT-CTC 110M
 ([card](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m)), Parakeet TDT 0.6B v3
 ([card](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)), Canary 180M Flash
-([card](https://huggingface.co/nvidia/canary-180m-flash)), all CC-BY-4.0. Runtime: k2-fsa
+([card](https://huggingface.co/nvidia/canary-180m-flash)), all CC-BY-4.0; Nemotron Speech
+Streaming 0.6B ([card](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)),
+NVIDIA Open Model License. Runtime: k2-fsa
 sherpa-onnx (Apache-2.0).
