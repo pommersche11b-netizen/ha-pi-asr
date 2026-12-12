@@ -1,0 +1,3 @@
+sherpa-onnx==2.0.4
+wyoming==1.12.0
+numpy==2.4.6

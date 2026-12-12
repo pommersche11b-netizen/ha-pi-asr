@@ -4,3 +4,7 @@ ref/
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
+data/
+notes/hermes-run.log
+

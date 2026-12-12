@@ -1,0 +1,45 @@
+# Standalone deployment for hosts that are not running HAOS.
+#
+# Mirrors the add-on image but bypasses run.sh / /data/options.json: the model
+# directory is bind-mounted and the CLI flags are set here, so `docker compose up`
+# is all that is needed.  Note the 127.0.0.1 bind: the Wyoming port is
+# unauthenticated, so do not expose it on a public interface.
+services:
+  wyoming-parakeet:
+    build: ./wyoming-parakeet
+    image: wyoming-parakeet:local
+    container_name: wyoming-parakeet
+    restart: unless-stopped
+    command:
+      - python3
+      - -m
+      - wyoming_parakeet
+      - --uri
+      - tcp://0.0.0.0:10300
+      - --model-dir
+      - /data/models
+      - --variant
+      - tdt-int8
+      - --num-threads
+      - "4"
+      - --max-seconds
+      - "30"
+      - --log-level
+      - INFO
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:10300:10300"
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - |
+          import socket, sys
+          s = socket.socket(); s.settimeout(2)
+          sys.exit(0 if s.connect_ex(("127.0.0.1", 10300)) == 0 else 1)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
