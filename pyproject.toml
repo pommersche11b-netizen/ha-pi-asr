@@ -28,12 +28,14 @@ package-dir = { "wyoming_parakeet" = "wyoming-parakeet/wyoming_parakeet" }
 line-length = 88
 target-version = "py311"
 src = ["wyoming-parakeet", "scripts"]
+extend-exclude = ["notes", "ref", ".venv", ".cache"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]
 
 [tool.pytest.ini_options]
 testpaths = ["wyoming-parakeet/tests"]
+pythonpath = ["wyoming-parakeet"]
 asyncio_mode = "auto"
 markers = [
     "integration: needs a real model on disk and a real server; skipped otherwise",
