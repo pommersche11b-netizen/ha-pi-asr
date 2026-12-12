@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
+- `vad` is now on by default for new installs. Existing installs keep the value saved in
+  their configuration; switch it on under *Configuration* and reload the Wyoming integration.
 - Docs: troubleshooting for "port 10300 is already in use" during upgrades.
 
 ## 0.3.0

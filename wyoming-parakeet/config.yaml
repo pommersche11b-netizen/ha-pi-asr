@@ -1,7 +1,7 @@
 name: "Wyoming Parakeet ASR"
 slug: wyoming_parakeet
 description: "NVIDIA Parakeet / Canary speech-to-text (English or multilingual) via the Wyoming protocol."
-version: "0.3.0"
+version: "0.3.1"
 arch:
   - aarch64
   - amd64
@@ -22,7 +22,7 @@ options:
   variant: "tdt-int8"
   num_threads: 4
   max_seconds: 30
-  vad: false
+  vad: true
   vad_silence_seconds: 0.7
   log_level: "INFO"
 
