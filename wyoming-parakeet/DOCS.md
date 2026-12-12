@@ -109,3 +109,16 @@ port 10300.
 - **Waits too long after you stop talking with `vad` on**: lower `vad_silence_seconds`.
 - **`parakeet-onnx` missing from a non-English pipeline**: the integration still has the
   old language list; reload it.
+- **"Cannot start app … because port 10300 is already in use"** (often right after an
+  update or reinstall): another Wyoming STT add-on still holds host port 10300 — usually
+  Moonshine, or an older copy of this add-on. Disabling `moonshine-onnx` in the Wyoming
+  integration does **not** stop its add-on. Fix one of:
+  1. *Settings → Add-ons →* the other STT add-on → **Stop** (and turn off *Start on boot*),
+     then start this one.
+  2. Or give this add-on another host port: *Configuration → Network* → `10301`.
+     Home Assistant itself talks to the add-on over the internal network, so the host port
+     only matters for clients outside Home Assistant.
+  While the add-on is down, the Wyoming integration shows *"Failed setup, will retry:
+  Unable to connect to …-wyoming-parakeet:10300"* and the `parakeet-onnx` entity shows
+  *"no longer being provided"*. Both clear by themselves once the add-on is running again
+  (or reload the integration). Do not delete the entity or integration.
