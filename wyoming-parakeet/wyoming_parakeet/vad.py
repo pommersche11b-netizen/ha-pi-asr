@@ -14,6 +14,7 @@ import logging
 import os
 import tempfile
 import threading
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,6 +65,7 @@ def ensure_vad_model(model_dir: Path, allow_download: bool = True) -> Path:
     tmp = Path(tmp_name)
     try:
         _LOGGER.info("downloading %s", VAD_URL)
+        started = time.monotonic()
         with urllib.request.urlopen(VAD_URL, timeout=60) as response:
             data = response.read()
         actual = hashlib.sha256(data).hexdigest()
@@ -73,6 +75,11 @@ def ensure_vad_model(model_dir: Path, allow_download: bool = True) -> Path:
             )
         tmp.write_bytes(data)
         os.replace(tmp, target)
+        _LOGGER.info(
+            "VAD model ready: %.1f MB in %.1fs, SHA-256 verified",
+            len(data) / (1024 * 1024),
+            time.monotonic() - started,
+        )
     finally:
         tmp.unlink(missing_ok=True)
     return target

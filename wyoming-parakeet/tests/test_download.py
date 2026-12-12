@@ -43,6 +43,7 @@ def _fake_variant(
 class _BytesResponse:
     def __init__(self, payload: bytes) -> None:
         self._buffer = io.BytesIO(payload)
+        self.headers = {"Content-Length": str(len(payload))}
 
     def read(self, size: int = -1) -> bytes:
         return self._buffer.read(size)
