@@ -30,7 +30,7 @@ on the Pi to get the real numbers.
 
 ## Install as a Home Assistant add-on
 
-1. *Settings → Add-ons → Add-on store → ⋮ → Repositories* → add this repo's URL.
+1. *Settings → Add-ons → Add-on store → ⋮ → Repositories* → add `https://github.com/pommersche11b-netizen/ha-pi-asr`.
 2. Install **Wyoming Parakeet ASR**, pick `variant` (start with `tdt-int8`), start it.
 3. It should be auto-discovered as a Wyoming service. Otherwise *Settings → Devices &
    services → Add integration → Wyoming Protocol*, host = your HA host, port `10300`.
