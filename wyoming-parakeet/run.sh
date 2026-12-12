@@ -22,7 +22,7 @@ VARIANT=$(opt variant "tdt-int8")
 NUM_THREADS=$(opt num_threads "4")
 MAX_SECONDS=$(opt max_seconds "30")
 LOG_LEVEL=$(opt log_level "INFO")
-VAD=$(opt vad "false")
+VAD=$(opt vad "true")
 VAD_SILENCE_SECONDS=$(opt vad_silence_seconds "0.7")
 
 VAD_ARGS=(--no-vad)

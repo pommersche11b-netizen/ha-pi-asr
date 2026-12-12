@@ -11,7 +11,7 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 | `variant` | see [Models](#models) | `tdt-int8` | Which model to run. |
 | `num_threads` | int 1–4 | `4` | sherpa-onnx CPU threads. Use 4 on a Pi 4; lower it if Home Assistant gets starved. |
 | `max_seconds` | int 5–120 | `30` | Longest accepted utterance. Anything longer returns an empty transcript instead of blocking the CPU. |
-| `vad` | bool | `false` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
+| `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
 | `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. |
 | `log_level` | `DEBUG`, `INFO`, `WARNING`, `ERROR` | `INFO` | Log verbosity. `DEBUG` logs every Wyoming event. |
 
@@ -36,7 +36,8 @@ it picks up the new language list.
 
 ## Voice activity detection
 
-Off by default: Home Assistant detects when you stop talking and then sends the audio.
+On by default (since 0.3.1). With `vad: false`, Home Assistant detects when you stop talking
+and then sends the audio.
 
 With `vad: true` the add-on does it instead, with Silero VAD:
 
