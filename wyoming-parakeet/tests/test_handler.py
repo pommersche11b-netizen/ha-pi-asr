@@ -1,0 +1,293 @@
+"""Handler units: info shape, buffering, limits, error paths, reuse of a connection."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import numpy as np
+import pytest
+from wyoming.asr import Transcript
+from wyoming.audio import AudioChunk, AudioStart
+from wyoming.event import Event
+
+from wyoming_parakeet.__main__ import build_parser
+from wyoming_parakeet.handler import ParakeetAsrHandler, build_info
+
+
+class FakeTranscriber:
+    """Records calls and returns canned text (or raises)."""
+
+    def __init__(
+        self, text: str = "hello world", error: Exception | None = None
+    ) -> None:
+        self.text = text
+        self.error = error
+        self.calls: list[tuple[np.ndarray, int]] = []
+
+    def transcribe(self, samples: np.ndarray, rate: int) -> str:
+        self.calls.append((samples, rate))
+        if self.error is not None:
+            raise self.error
+        return self.text
+
+
+class Recorder(ParakeetAsrHandler):
+    """Handler that captures written events instead of a socket."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.sent: list[Event] = []
+
+    async def write_event(self, event: Event) -> None:
+        self.sent.append(event)
+
+
+def _handler(transcriber: FakeTranscriber | None = None, **kwargs) -> Recorder:
+    return Recorder(object(), object(), transcriber or FakeTranscriber(), **kwargs)
+
+
+def _pcm(seconds: float, rate: int = 16000, width: int = 2, channels: int = 1) -> bytes:
+    frames = int(seconds * rate) * channels
+    return np.zeros(frames, dtype=np.int16).tobytes() * (width // 2)
+
+
+def _start(rate: int = 16000, width: int = 2, channels: int = 1) -> Event:
+    return AudioStart(rate=rate, width=width, channels=channels).event()
+
+
+def _chunk(payload: bytes) -> Event:
+    return AudioChunk(audio=payload, rate=16000, width=2, channels=1).event()
+
+
+async def _utterance(handler: ParakeetAsrHandler, seconds: float = 0.5) -> None:
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(seconds)))
+    await handler.handle_event(Event("audio-stop", {}))
+
+
+# --------------------------------------------------------------------- info
+
+
+def test_build_info_shape() -> None:
+    info = build_info("0.1.0", "tdt-int8").event()
+    assert info.type == "info"
+    program = info.data["asr"][0]
+    assert program["name"] == "parakeet-onnx"
+    assert program["description"] == "NVIDIA Parakeet TDT-CTC 110M (sherpa-onnx)"
+    assert program["installed"] is True
+    assert program["version"] == "0.1.0"
+    assert program["supports_transcript_streaming"] is False
+    assert (
+        program["attribution"]["url"]
+        == "https://huggingface.co/nvidia/parakeet-tdt_ctc-110m"
+    )
+
+    model = program["models"][0]
+    assert model["name"] == "parakeet-tdt_ctc-110m-tdt-int8"
+    assert model["languages"] == ["en"]
+    assert model["version"] == "36000"
+    assert model["installed"] is True
+
+
+async def test_describe_writes_info() -> None:
+    handler = _handler(variant="ctc-int8")
+    assert await handler.handle_event(Event("describe", {})) is True
+    assert len(handler.sent) == 1
+    assert handler.sent[0].type == "info"
+    assert handler.sent[0].data["asr"][0]["models"][0]["name"].endswith("ctc-int8")
+
+
+# ------------------------------------------------------------- transcribe flow
+
+
+async def test_full_flow_transcribes_one_utterance() -> None:
+    fake = FakeTranscriber("hello world")
+    handler = _handler(fake)
+
+    await _utterance(handler, seconds=1.0)
+
+    assert len(handler.sent) == 1
+    transcript = handler.sent[0]
+    assert transcript.type == "transcript"
+    assert transcript.data["text"] == "hello world"
+    assert transcript.data["language"] == "en"
+
+    assert len(fake.calls) == 1
+    samples, rate = fake.calls[0]
+    assert rate == 16000
+    assert samples.dtype == np.float32
+    assert samples.shape == (16000,)
+
+
+async def test_transcribe_event_ignores_requested_name_and_language() -> None:
+    fake = FakeTranscriber("ok")
+    handler = _handler(fake)
+
+    await handler.handle_event(
+        Event("transcribe", {"name": "something-else", "language": "de"})
+    )
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.25)))
+    await handler.handle_event(Event("audio-stop", {}))
+
+    assert handler.sent[-1].data["text"] == "ok"
+    assert handler.sent[-1].data["language"] == "en"
+
+
+async def test_empty_audio_yields_empty_transcript() -> None:
+    fake = FakeTranscriber()
+    handler = _handler(fake)
+
+    await handler.handle_event(_start())
+    await handler.handle_event(Event("audio-stop", {}))
+
+    assert handler.sent[-1].data["text"] == ""
+    assert fake.calls == []
+
+
+async def test_too_long_audio_yields_empty_transcript() -> None:
+    fake = FakeTranscriber()
+    handler = _handler(fake, max_seconds=0.5)
+
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.4)))
+    await handler.handle_event(_chunk(_pcm(0.4)))  # now 0.8 s > 0.5 s
+    assert handler._too_long is True
+
+    buffered = len(handler._pcm)
+    await handler.handle_event(_chunk(_pcm(0.4)))  # ignored once flagged
+    assert len(handler._pcm) == buffered
+
+    await handler.handle_event(Event("audio-stop", {}))
+    assert handler.sent[-1].data["text"] == ""
+    assert fake.calls == []
+
+
+async def test_chunk_before_start_is_ignored() -> None:
+    fake = FakeTranscriber()
+    handler = _handler(fake)
+
+    assert await handler.handle_event(_chunk(_pcm(0.5))) is True
+    await handler.handle_event(_start())
+    await handler.handle_event(Event("audio-stop", {}))
+
+    assert handler.sent[-1].data["text"] == ""
+    assert fake.calls == []
+
+
+async def test_second_utterance_on_same_connection() -> None:
+    fake = FakeTranscriber("again")
+    handler = _handler(fake)
+
+    await _utterance(handler, seconds=0.5)
+    await _utterance(handler, seconds=0.25)
+
+    assert len(handler.sent) == 2
+    assert all(ev.data["text"] == "again" for ev in handler.sent)
+    assert len(fake.calls) == 2
+    assert fake.calls[0][0].shape == (8000,)
+    assert fake.calls[1][0].shape == (4000,)
+
+
+async def test_unsupported_width_yields_empty_transcript(caplog) -> None:
+    fake = FakeTranscriber()
+    handler = _handler(fake)
+
+    with caplog.at_level(logging.ERROR):
+        await handler.handle_event(_start(width=1))
+        await handler.handle_event(_chunk(b"\x00" * 512))
+        await handler.handle_event(Event("audio-stop", {}))
+
+    assert handler.sent[-1].data["text"] == ""
+    assert fake.calls == []
+    assert any("cannot convert PCM" in record.message for record in caplog.records)
+
+
+async def test_transcriber_failure_does_not_kill_connection() -> None:
+    fake = FakeTranscriber(error=RuntimeError("boom"))
+    handler = _handler(fake)
+
+    await _utterance(handler, seconds=0.25)
+
+    assert handler.sent[-1].data["text"] == ""
+    # The connection survives: a second request still gets a reply.
+    fake.error = None
+    await _utterance(handler, seconds=0.25)
+    assert handler.sent[-1].data["text"] == "hello world"
+
+
+async def test_unknown_event_type_is_ignored() -> None:
+    handler = _handler()
+    assert await handler.handle_event(Event("ping", {})) is True
+    assert handler.sent == []
+
+
+async def test_lock_serialises_decodes() -> None:
+    class Slow(FakeTranscriber):
+        concurrent = 0
+        peak = 0
+
+        def transcribe(self, samples, rate):
+            Slow.concurrent += 1
+            Slow.peak = max(Slow.peak, Slow.concurrent)
+            try:
+                import time
+
+                time.sleep(0.05)
+                return super().transcribe(samples, rate)
+            finally:
+                Slow.concurrent -= 1
+
+    fake = Slow("serialised")
+    lock = asyncio.Lock()
+    first = _handler(fake, lock=lock)
+    second = _handler(fake, lock=lock)
+
+    await asyncio.gather(_utterance(first, 0.25), _utterance(second, 0.25))
+
+    assert Slow.peak == 1
+    assert first.sent[-1].data["text"] == "serialised"
+    assert second.sent[-1].data["text"] == "serialised"
+
+
+# ------------------------------------------------------------------------ CLI
+
+
+def test_parser_defaults() -> None:
+    args = build_parser().parse_args(["--model-dir", "/tmp/models"])
+    assert args.uri == "tcp://0.0.0.0:10300"
+    assert args.variant == "tdt-int8"
+    assert args.num_threads == 4
+    assert args.max_seconds == 30.0
+    assert args.download is True
+
+
+def test_parser_disable_download_and_variant() -> None:
+    args = build_parser().parse_args(
+        [
+            "--model-dir",
+            "/data/models",
+            "--variant",
+            "ctc-fp32",
+            "--no-download",
+            "--max-seconds",
+            "12",
+        ]
+    )
+    assert args.variant == "ctc-fp32"
+    assert args.download is False
+    assert args.max_seconds == 12.0
+
+
+def test_split_uri() -> None:
+    from wyoming_parakeet.__main__ import _split_uri
+
+    assert _split_uri("tcp://0.0.0.0:10300") == ("0.0.0.0", 10300)
+    with pytest.raises(ValueError, match="tcp://"):
+        _split_uri("udp://example:1")
+
+
+def test_transcript_event_type_is_wyoming_transcript() -> None:
+    assert Transcript(text="x", language="en").event().type == "transcript"

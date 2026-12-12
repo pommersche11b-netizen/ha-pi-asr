@@ -1,0 +1,27 @@
+"""Shared interfaces between the Wyoming handler and the model layer.
+
+Both ``handler.py`` and ``models.py`` import from here so neither module has to
+depend on the other's implementation details.  Anything that can turn float32
+mono samples into text satisfies :class:`Transcriber`.
+"""
+
+from __future__ import annotations
+
+from typing import Protocol, runtime_checkable
+
+import numpy as np
+
+
+@runtime_checkable
+class Transcriber(Protocol):
+    """A batch speech-to-text engine.
+
+    ``samples`` is float32 mono PCM normalised to [-1.0, 1.0]; ``rate`` is the
+    real sample rate in Hz (the engine resamples if it needs to).  Implementations
+    must be safe to call from a worker thread, and are serialised by the caller's
+    lock, so they need no internal locking.
+    """
+
+    def transcribe(self, samples: np.ndarray, rate: int) -> str:
+        """Return the transcript for ``samples``; empty string if there is none."""
+        ...
