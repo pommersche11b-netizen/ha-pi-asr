@@ -352,3 +352,42 @@ async def test_voice_lock_enrols_then_blocks_other_voices(tmp_path) -> None:
     assert texts == ["turn on the light", "turn on the light", "", "turn on the light"]
     assert len(fake.calls) == 3
     assert lock.enrolled
+
+
+class FakeStreaming(FakeTranscriber):
+    """Streaming transcriber: records what was fed before the end of speech."""
+
+    def __init__(self) -> None:
+        super().__init__("streamed text")
+        self.fed: list[int] = []
+        self.finished = 0
+
+    def start_stream(self):
+        outer = self
+
+        class Session:
+            def accept(self, samples: np.ndarray, rate: int) -> None:
+                outer.fed.append(len(samples))
+
+            def finish(self) -> str:
+                outer.finished += 1
+                return outer.text
+
+        return Session()
+
+
+async def test_streaming_model_is_fed_per_chunk_and_finished_once() -> None:
+    fake = FakeStreaming()
+    handler = _handler(fake)
+
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+    for _ in range(3):
+        await handler.handle_event(_chunk(_pcm(0.064)))
+    await handler.handle_event(_chunk(b"\x00"))  # half a frame is carried over
+    await handler.handle_event(Event("audio-stop", {}))
+
+    assert handler.sent[-1].data["text"] == "streamed text"
+    assert fake.fed == [1024, 1024, 1024]
+    assert fake.finished == 1
+    assert fake.calls == []  # no batch decode

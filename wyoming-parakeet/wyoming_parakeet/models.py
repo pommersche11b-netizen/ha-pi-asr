@@ -31,7 +31,7 @@ class Variant:
     archive: str
     sha256: str
     size_bytes: int
-    kind: str  # "transducer", "ctc" or "canary"
+    kind: str  # "transducer", "ctc", "canary" or "streaming"
     model_name: str = "parakeet-tdt_ctc-110m"
     model_url: str = "https://huggingface.co/nvidia/parakeet-tdt_ctc-110m"
     model_version: str = "36000"
@@ -131,6 +131,19 @@ VARIANTS: dict[str, Variant] = {
         display_name="canary-180m-flash-int8",
         # Canary must be told the spoken language; it comes from the pipeline.
         languages=("en", "de", "es", "fr"),
+    ),
+    "nemotron-int8": Variant(
+        key="nemotron-int8",
+        archive=(
+            "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25.tar.bz2"
+        ),
+        sha256="78e2b79fcf7271553a74402a76b771b09ea40117a39566a79f52235b23db6358",
+        size_bytes=463945051,
+        kind="streaming",
+        model_name="nemotron-speech-streaming-en-0.6b",
+        model_url="https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b",
+        model_version="560ms",
+        display_name="nemotron-speech-streaming-en-0.6b-int8",
     ),
 }
 
@@ -234,6 +247,57 @@ class CanaryTranscriber(ParakeetTranscriber):
         return super().transcribe(samples, rate, wanted)
 
 
+class StreamingSession:
+    """One utterance fed to an online recognizer as the audio arrives."""
+
+    #: Silence appended at the end so the last 560 ms chunk and the encoder's
+    #: right context get decoded.
+    TAIL_SECONDS = 0.8
+
+    def __init__(self, recognizer: sherpa_onnx.OnlineRecognizer) -> None:
+        self._recognizer = recognizer
+        self._stream = recognizer.create_stream()
+        self._rate = 16000
+
+    def accept(self, samples: np.ndarray, rate: int) -> None:
+        self._rate = rate
+        self._stream.accept_waveform(rate, samples)
+        while self._recognizer.is_ready(self._stream):
+            self._recognizer.decode_stream(self._stream)
+
+    def finish(self) -> str:
+        tail = np.zeros(int(self.TAIL_SECONDS * self._rate), dtype=np.float32)
+        self._stream.accept_waveform(self._rate, tail)
+        self._stream.input_finished()
+        while self._recognizer.is_ready(self._stream):
+            self._recognizer.decode_stream(self._stream)
+        return (self._recognizer.get_result(self._stream) or "").strip()
+
+
+class StreamingTranscriber:
+    """Nemotron streaming: decodes during speech, so little is left at the end."""
+
+    def __init__(self, recognizer: sherpa_onnx.OnlineRecognizer, variant: str) -> None:
+        self._recognizer = recognizer
+        self._variant = variant
+
+    @property
+    def variant(self) -> str:
+        return self._variant
+
+    def start_stream(self) -> StreamingSession:
+        return StreamingSession(self._recognizer)
+
+    def transcribe(
+        self, samples: np.ndarray, rate: int, language: str | None = None
+    ) -> str:
+        if samples.size == 0:
+            return ""
+        session = self.start_stream()
+        session.accept(samples, rate)
+        return session.finish()
+
+
 def load_recognizer(path: Path, variant: str, num_threads: int = 4) -> Transcriber:
     """Build a recognizer for ``variant`` from the extracted directory ``path``."""
     spec = get_variant(variant)
@@ -241,6 +305,24 @@ def load_recognizer(path: Path, variant: str, num_threads: int = 4) -> Transcrib
     tokens = directory / "tokens.txt"
     if not tokens.is_file():
         raise FileNotFoundError(f"missing tokens file: {tokens}")
+
+    if spec.kind == "streaming":
+        online = sherpa_onnx.OnlineRecognizer.from_transducer(
+            encoder=str(_pick(directory, "encoder", int8=spec.is_int8)),
+            decoder=str(_pick(directory, "decoder", int8=spec.is_int8)),
+            joiner=str(_pick(directory, "joiner", int8=spec.is_int8)),
+            tokens=str(tokens),
+            num_threads=num_threads,
+            model_type="nemo_transducer",
+            decoding_method="greedy_search",
+        )
+        _LOGGER.info(
+            "loaded %s streaming recognizer from %s (%d threads)",
+            variant,
+            directory,
+            num_threads,
+        )
+        return StreamingTranscriber(online, variant)
 
     if spec.kind == "transducer":
         recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
