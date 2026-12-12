@@ -20,6 +20,8 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere a manylinux wheel 
 - Voice activity detection (Silero VAD, on by default, switchable) inside the service: sends Wyoming
   `voice-started` / `voice-stopped` and answers as soon as you stop talking, with a
   configurable silence length.
+- Optional voice lock: learns your voice from your next few commands, then ignores
+  other voices.
 - Serialises decodes behind one lock so two satellites cannot thrash four Pi cores.
 
 ## Performance

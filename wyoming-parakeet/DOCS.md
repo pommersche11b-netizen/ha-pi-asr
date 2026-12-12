@@ -13,6 +13,10 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 | `max_seconds` | int 5–120 | `30` | Longest accepted utterance. Anything longer returns an empty transcript instead of blocking the CPU. |
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
 | `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. |
+| `voice_lock` | bool | `false` | Only transcribe your voice. See [Voice lock](#voice-lock). |
+| `voice_lock_samples` | int 1–20 | `3` | How many of your next commands are used to learn your voice. |
+| `voice_lock_threshold` | float 0.05–0.95 | `0.5` | Minimum similarity to your voice. Higher is stricter. |
+| `voice_lock_reset` | bool | `false` | Forget the learned voice at the next start and learn it again. Switch off afterwards. |
 | `log_level` | `DEBUG`, `INFO`, `WARNING`, `ERROR` | `INFO` | Log verbosity. `DEBUG` logs every Wyoming event. |
 
 ## Models
@@ -64,6 +68,42 @@ change.
 2026), Home Assistant did not tell satellites that speech had ended when the speech-to-text engine
 detected it. If your satellite keeps listening after the reply, update Home Assistant or set `vad`
 back to `false`.
+
+## Voice lock
+
+With `voice_lock: true` the add-on only transcribes the voice it has learned. Commands in
+other voices (a visitor, the TV, a podcast) get an empty transcript, so Assist does nothing.
+
+1. Switch on `voice_lock` and restart the add-on. It downloads a 28 MB speaker model once.
+2. Speak your next `voice_lock_samples` commands (default 3) yourself, each at least one
+   second long. They are transcribed normally and used to learn your voice. The log shows
+   `voice lock: enrolment sample 1/3 recorded` … `enrolment complete`.
+3. From then on every command is compared with your voice first. Commands below the
+   threshold are dropped before they are transcribed:
+
+   ```
+   transcript (2.8s audio, decode 410 ms, RTF 0.15, pipeline language de, voice 0.74 ok in 140 ms): Licht an
+   voice lock: rejected 3.1s command (similarity 0.21 < 0.50, 150 ms); sending empty transcript
+   ```
+
+Tuning, from the scores in the log:
+
+- **Your own commands get rejected**: lower `voice_lock_threshold` (try 0.4), or set
+  `voice_lock_reset: true`, restart, and enrol again from where you usually speak. Then set
+  `voice_lock_reset` back to `false`, or every restart forgets your voice again.
+- **Other voices get through**: raise `voice_lock_threshold` (try 0.6).
+
+In tests, two clips of the same speaker scored 0.7–0.9 and different speakers 0.3 or lower.
+Your scores depend on the microphone and the room.
+
+Limits:
+
+- It learns **one** voice. Everyone whose commands should work would have to enrol as one
+  blended profile, which makes it weaker. Leave it off in a shared household.
+- It filters audio, not intent. A recording of your voice would pass. It is a filter
+  against accidental commands, not a security feature.
+- The profile is stored in the add-on's `/data/models/voice_profile.json` and never leaves
+  the device.
 
 ## First start and model changes
 
@@ -130,6 +170,22 @@ When the supervisor token is available the add-on posts a Wyoming discovery reco
 (`tcp://<container-hostname>:10300`) so Home Assistant offers it automatically. If that
 post fails it is logged and ignored: add the integration manually with your HA host and
 port 10300.
+
+## Reading the log
+
+Every command logs one line:
+
+```
+transcript (2.8s audio, decode 410 ms, RTF 0.15, pipeline language de): Licht an
+```
+
+- **audio**: length of the command after voice activity detection cut it.
+- **decode**: time spent transcribing. **RTF** is decode time divided by audio length:
+  0.15 means a 2.8 s command took 0.42 s.
+- **pipeline language**: the language set on the Assist pipeline. `parakeet-v3-int8`
+  detects the spoken language itself, so `en` here does not mean German was heard as
+  English. `canary-int8` uses this language, and the English-only models ignore it.
+- **voice**: with the voice lock on, the similarity score and how long the check took.
 
 ## Troubleshooting
 

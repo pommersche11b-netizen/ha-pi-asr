@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import numpy as np
 from wyoming.asr import Transcript
@@ -26,6 +27,7 @@ from .audio import pcm_to_float32
 from .models import get_variant, model_display_name, resolve_language
 from .protocols import Transcriber
 from .vad import VAD_SAMPLE_RATE, Endpointer, VadPool, silence_for
+from .voicelock import VoiceLock
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +87,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         lock: asyncio.Lock | None = None,
         vad_pool: VadPool | None = None,
         no_speech_seconds: float = NO_SPEECH_SECONDS,
+        voice_lock: VoiceLock | None = None,
     ) -> None:
         super().__init__(reader, writer)
         self._transcriber = transcriber
@@ -103,6 +106,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._too_long = False
         self._requested_language: str | None = None
 
+        self._voice_lock = voice_lock
         self._vad_pool = vad_pool
         self._no_speech_seconds = no_speech_seconds
         self._silence_seconds: float | None = None
@@ -321,21 +325,57 @@ class ParakeetAsrHandler(AsyncEventHandler):
             )
             return ""
 
+        seconds = len(samples) / rate if rate else 0.0
         try:
             async with self._lock:
-                text = await asyncio.to_thread(
-                    self._transcriber.transcribe, samples, rate, language
+                return await asyncio.to_thread(
+                    self._decode, samples, rate, language, seconds
                 )
         except Exception:  # noqa: BLE001 - a decode failure must not kill the connection
             _LOGGER.exception("transcription failed; sending empty transcript")
             return ""
 
-        text = text.strip()
+    def _decode(
+        self, samples: np.ndarray, rate: int, language: str, seconds: float
+    ) -> str:
+        """Voice-lock check plus decode; runs in a worker thread under the lock."""
+        lock = self._voice_lock
+        voice = ""
+        embedding = None
+        if lock is not None:
+            started = time.perf_counter()
+            embedding = lock.embed(samples, rate)
+            check_ms = (time.perf_counter() - started) * 1000
+            if lock.enrolled:
+                score = lock.score(embedding)
+                if score < lock.threshold:
+                    _LOGGER.info(
+                        "voice lock: rejected %.1fs command (similarity %.2f < %.2f, "
+                        "%.0f ms); sending empty transcript",
+                        seconds,
+                        score,
+                        lock.threshold,
+                        check_ms,
+                    )
+                    return ""
+                voice = f", voice {score:.2f} ok in {check_ms:.0f} ms"
+            else:
+                voice = f", voice enrolling {lock.enrolled_count + 1}/{lock.samples}"
+
+        started = time.perf_counter()
+        text = self._transcriber.transcribe(samples, rate, language).strip()
+        decode = time.perf_counter() - started
+
         _LOGGER.info(
-            "transcript (%d samples @ %d Hz, %s): %s",
-            len(samples),
-            rate,
+            "transcript (%.1fs audio, decode %.0f ms, RTF %.2f, "
+            "pipeline language %s%s): %s",
+            seconds,
+            decode * 1000,
+            decode / seconds if seconds else 0.0,
             language,
+            voice,
             text,
         )
+        if lock is not None and embedding is not None and text and not lock.enrolled:
+            lock.enrol(embedding, seconds)
         return text

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- Voice lock (speaker verification, 3D-Speaker CAM++ via sherpa-onnx), off by default:
+  `voice_lock`, `voice_lock_samples`, `voice_lock_threshold`, `voice_lock_reset`. The next
+  commands after switching it on teach it your voice; other voices then get an empty
+  transcript.
+- Each transcript log line now shows audio length, decode time, RTF and the pipeline
+  language (labelled as such: `parakeet-v3-int8` detects the language itself).
+
 ## 0.3.2
 
 - Model download and unpack log progress every 5 % (and at least every 30 s) with MB/s and
