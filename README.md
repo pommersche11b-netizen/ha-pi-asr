@@ -30,10 +30,10 @@ Measured on x86 (8 cores, 4 threads), int8 weights:
 
 | Variant | Load | RTF (7.4 s clip) | Peak RSS |
 |---|---|---|---|
-| `tdt-int8` (default) | 1.0 s | 0.021 | 324 MB |
+| `tdt-int8` (default, recommended for a Pi 4) | 1.0 s | 0.021 | 324 MB |
 | `ctc-int8` | 1.0 s | 0.014 | 320 MB |
 
-Multilingual variants, measured in one run on the same x86 box against `tdt-int8`, with German,
+Other variants, measured in one run on the same x86 box against `tdt-int8`, with German,
 Spanish and French test clips all transcribed correctly:
 
 | Variant | Languages | Download | Peak RSS | Speed vs `tdt-int8` |

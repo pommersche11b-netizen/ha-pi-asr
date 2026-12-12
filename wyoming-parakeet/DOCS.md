@@ -23,7 +23,7 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 
 | `variant` | Languages | Download | RAM | Notes |
 |---|---|---|---|---|
-| `tdt-int8` | English | 108 MB | ~320 MB | Default. Fastest with punctuation and capitals. |
+| `tdt-int8` | English | 108 MB | ~320 MB | **Default, recommended for a Pi 4.** Fastest with punctuation and capitals. |
 | `ctc-int8` | English | 104 MB | ~320 MB | A little faster, plainer output. |
 | `tdt-fp32`, `ctc-fp32` | English | ~450 MB | more | Full precision; rarely worth it on a Pi. |
 | `parakeet-v3-int8` | 25 European languages | 487 MB | ~920 MB | Detects the spoken language itself. About 1.6x slower than `tdt-int8`. |
