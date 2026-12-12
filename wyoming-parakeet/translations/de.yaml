@@ -2,7 +2,7 @@ configuration:
   variant:
     name: Modell
     description: >-
-      tdt-int8 / ctc-int8 / *-fp32: Englisch. parakeet-v3-int8: 25 europäische Sprachen
+      tdt-int8 (Standard, empfohlen für einen Pi 4): Englisch. ctc-int8 / *-fp32: Englisch. parakeet-v3-int8: 25 europäische Sprachen
       (automatisch erkannt, ~1 GB RAM). canary-int8: Englisch, Deutsch, Spanisch, Französisch.
       nemotron-int8: Englisch, Streaming; zu langsam für einen Pi 4.
   num_threads:
