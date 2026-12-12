@@ -24,9 +24,13 @@ class FakeTranscriber:
         self.text = text
         self.error = error
         self.calls: list[tuple[np.ndarray, int]] = []
+        self.languages: list[str | None] = []
 
-    def transcribe(self, samples: np.ndarray, rate: int) -> str:
+    def transcribe(
+        self, samples: np.ndarray, rate: int, language: str | None = None
+    ) -> str:
         self.calls.append((samples, rate))
+        self.languages.append(language)
         if self.error is not None:
             raise self.error
         return self.text
@@ -75,14 +79,11 @@ def test_build_info_shape() -> None:
     assert info.type == "info"
     program = info.data["asr"][0]
     assert program["name"] == "parakeet-onnx"
-    assert program["description"] == "NVIDIA Parakeet TDT-CTC 110M (sherpa-onnx)"
+    assert program["description"].startswith("NVIDIA Parakeet")
     assert program["installed"] is True
     assert program["version"] == "0.1.0"
     assert program["supports_transcript_streaming"] is False
-    assert (
-        program["attribution"]["url"]
-        == "https://huggingface.co/nvidia/parakeet-tdt_ctc-110m"
-    )
+    assert program["attribution"]["url"] == "https://github.com/k2-fsa/sherpa-onnx"
 
     model = program["models"][0]
     assert model["name"] == "parakeet-tdt_ctc-110m-tdt-int8"
@@ -121,7 +122,43 @@ async def test_full_flow_transcribes_one_utterance() -> None:
     assert samples.shape == (16000,)
 
 
-async def test_transcribe_event_ignores_requested_name_and_language() -> None:
+def test_build_info_lists_multilingual_languages() -> None:
+    v3 = build_info("0.2.0", "parakeet-v3-int8").event().data["asr"][0]["models"][0]
+    assert v3["name"] == "parakeet-tdt-0.6b-v3-int8"
+    assert len(v3["languages"]) == 25
+    assert {"en", "de", "fr", "es", "pl", "uk"} <= set(v3["languages"])
+
+    canary = build_info("0.2.0", "canary-int8").event().data["asr"][0]["models"][0]
+    assert canary["name"] == "canary-180m-flash-int8"
+    assert canary["languages"] == ["en", "de", "es", "fr"]
+
+
+@pytest.mark.parametrize(
+    ("variant", "requested", "expected"),
+    [
+        ("canary-int8", "de", "de"),
+        ("canary-int8", "de-DE", "de"),
+        ("canary-int8", "nl", "en"),
+        ("parakeet-v3-int8", "pl", "pl"),
+        ("tdt-int8", "de", "en"),
+    ],
+)
+async def test_requested_language_reaches_transcriber_and_transcript(
+    variant: str, requested: str, expected: str
+) -> None:
+    fake = FakeTranscriber("ok")
+    handler = _handler(fake, variant=variant)
+
+    await handler.handle_event(Event("transcribe", {"language": requested}))
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.25)))
+    await handler.handle_event(Event("audio-stop", {}))
+
+    assert fake.languages == [expected]
+    assert handler.sent[-1].data["language"] == expected
+
+
+async def test_english_model_reports_en_for_other_languages() -> None:
     fake = FakeTranscriber("ok")
     handler = _handler(fake)
 
@@ -229,7 +266,7 @@ async def test_lock_serialises_decodes() -> None:
         concurrent = 0
         peak = 0
 
-        def transcribe(self, samples, rate):
+        def transcribe(self, samples, rate, language=None):
             Slow.concurrent += 1
             Slow.peak = max(Slow.peak, Slow.concurrent)
             try:

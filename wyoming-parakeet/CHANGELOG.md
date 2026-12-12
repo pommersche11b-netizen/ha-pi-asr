@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+- Multilingual variants:
+  - `parakeet-v3-int8`: NVIDIA Parakeet TDT 0.6B v3, 25 European languages, detects the
+    language itself (487 MB download, ~920 MB RAM).
+  - `canary-int8`: NVIDIA Canary 180M Flash, English/German/Spanish/French, switches to
+    the Assist pipeline's language per request (154 MB download, ~430 MB RAM).
+- The Wyoming `info` event lists each variant's real languages, so Home Assistant offers
+  the engine in non-English pipelines.
+- Transcripts report the language used instead of always `en`.
+
 ## 0.1.0
 
 Initial release.

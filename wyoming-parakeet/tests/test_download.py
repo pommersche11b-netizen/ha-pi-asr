@@ -181,7 +181,17 @@ def test_unknown_variant_raises(tmp_path: Path) -> None:
 
 
 def test_variant_table_matches_spec() -> None:
-    assert set(models.VARIANTS) == {"tdt-int8", "ctc-int8", "tdt-fp32", "ctc-fp32"}
+    assert set(models.VARIANTS) == {
+        "tdt-int8",
+        "ctc-int8",
+        "tdt-fp32",
+        "ctc-fp32",
+        "parakeet-v3-int8",
+        "canary-int8",
+    }
+    assert models.VARIANTS["parakeet-v3-int8"].sha256.startswith("1495e91b")
+    assert models.VARIANTS["canary-int8"].sha256.startswith("7a38ed8b")
+    assert models.VARIANTS["canary-int8"].kind == "canary"
     assert models.DEFAULT_VARIANT == "tdt-int8"
     assert models.VARIANTS["tdt-int8"].sha256.startswith("f628312e")
     assert models.VARIANTS["ctc-int8"].sha256.startswith("17f94500")
@@ -198,3 +208,44 @@ def test_file_discovery_prefers_int8_and_rejects_missing(tmp_path: Path) -> None
 
     with pytest.raises(FileNotFoundError, match="joiner"):
         models._pick(tmp_path, "joiner", int8=True)
+
+
+class _FakeCanaryRecognizer:
+    """Stands in for sherpa_onnx.OfflineRecognizer to observe language switches."""
+
+    def __init__(self) -> None:
+        from types import SimpleNamespace
+
+        canary = SimpleNamespace(src_lang="en", tgt_lang="en")
+        self.config = SimpleNamespace(model_config=SimpleNamespace(canary=canary))
+        self.applied: list[str] = []
+        self.recognizer = SimpleNamespace(
+            set_config=lambda cfg: self.applied.append(cfg.model_config.canary.src_lang)
+        )
+
+    def create_stream(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            accept_waveform=lambda rate, samples: None,
+            result=SimpleNamespace(text=" hallo "),
+        )
+
+    def decode_stream(self, stream) -> None:
+        pass
+
+
+def test_canary_switches_language_only_when_it_changes() -> None:
+    import numpy as np
+
+    fake = _FakeCanaryRecognizer()
+    transcriber = models.CanaryTranscriber(fake, "canary-int8")
+    audio = np.ones(160, dtype=np.float32)
+
+    assert transcriber.transcribe(audio, 16000, "de-DE") == "hallo"
+    transcriber.transcribe(audio, 16000, "de")
+    transcriber.transcribe(audio, 16000, "nl")  # unsupported -> en
+    transcriber.transcribe(audio, 16000, None)
+
+    assert fake.applied == ["de", "en"]
+    assert fake.config.model_config.canary.tgt_lang == "en"

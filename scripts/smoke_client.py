@@ -54,13 +54,17 @@ async def describe(client: AsyncTcpClient) -> Event | None:
 
 
 async def transcribe(
-    client: AsyncTcpClient, samples: np.ndarray, rate: int, timeout: float = 120.0
+    client: AsyncTcpClient,
+    samples: np.ndarray,
+    rate: int,
+    timeout: float = 120.0,
+    language: str = "en",
 ) -> str:
     """Push one utterance and return the transcript text."""
     pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
     chunk_bytes = max(1, int(CHUNK_SECONDS * rate)) * 2
 
-    await client.write_event(Transcribe(language="en").event())
+    await client.write_event(Transcribe(language=language).event())
     await client.write_event(AudioStart(rate=rate, width=2, channels=1).event())
     for offset in range(0, len(pcm), chunk_bytes):
         chunk = pcm[offset : offset + chunk_bytes]

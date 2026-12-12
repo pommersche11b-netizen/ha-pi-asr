@@ -18,7 +18,7 @@ from wyoming.client import AsyncTcpClient
 from wyoming.event import Event
 
 from wyoming_parakeet.__main__ import serve
-from wyoming_parakeet.models import load_recognizer, model_path
+from wyoming_parakeet.models import load_recognizer, model_display_name, model_path
 
 MODEL_DIR = Path(
     __import__("os").environ.get("WYOMING_PARAKEET_MODEL_DIR", ".cache/models")
@@ -55,8 +55,19 @@ def _model_ready(variant: str) -> bool:
     return (path / "tokens.txt").is_file()
 
 
-@pytest.mark.parametrize("variant", ["tdt-int8", "ctc-int8"])
-async def test_server_transcribes_test_wav(variant: str) -> None:
+@pytest.mark.parametrize(
+    ("variant", "wav", "language", "expected_words"),
+    [
+        ("tdt-int8", "0.wav", "en", EXPECTED_WORDS),
+        ("ctc-int8", "0.wav", "en", EXPECTED_WORDS),
+        ("parakeet-v3-int8", "de.wav", "de", ("wurst",)),
+        ("canary-int8", "de.wav", "de", ("wurst",)),
+        ("canary-int8", "en.wav", "en", ("country",)),
+    ],
+)
+async def test_server_transcribes_test_wav(
+    variant: str, wav: str, language: str, expected_words: tuple[str, ...]
+) -> None:
     if not _model_ready(variant):
         pytest.skip(f"model {variant} not present under {MODEL_DIR}")
 
@@ -78,14 +89,17 @@ async def test_server_transcribes_test_wav(variant: str) -> None:
             info = await asyncio.wait_for(client.read_event(), timeout=10)
             assert info is not None and info.type == "info"
             assert info.data["asr"][0]["name"] == "parakeet-onnx"
-            expected_model = f"parakeet-tdt_ctc-110m-{variant}"
-            assert info.data["asr"][0]["models"][0]["name"] == expected_model
+            model = info.data["asr"][0]["models"][0]
+            assert model["name"] == model_display_name(variant)
+            assert language in model["languages"]
 
             # transcribe the bundled test WAV
-            samples, rate = _read_wav(path / "test_wavs" / "0.wav")
+            samples, rate = _read_wav(path / "test_wavs" / wav)
             from scripts.smoke_client import transcribe
 
-            text = await transcribe(client, samples, rate, timeout=120)
+            text = await transcribe(
+                client, samples, rate, timeout=120, language=language
+            )
         finally:
             await client.disconnect()
     finally:
@@ -95,4 +109,4 @@ async def test_server_transcribes_test_wav(variant: str) -> None:
 
     lowered = text.lower()
     assert text.strip(), f"empty transcript for {variant}"
-    assert any(word in lowered for word in EXPECTED_WORDS), text
+    assert any(word in lowered for word in expected_words), text

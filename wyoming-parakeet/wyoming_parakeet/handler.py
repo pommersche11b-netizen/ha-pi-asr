@@ -19,17 +19,19 @@ from wyoming.server import AsyncEventHandler
 
 from . import __version__
 from .audio import pcm_to_float32
+from .models import get_variant, model_display_name, resolve_language
 from .protocols import Transcriber
 
 _LOGGER = logging.getLogger(__name__)
 
 PROGRAM_NAME = "parakeet-onnx"
-PROGRAM_DESCRIPTION = "NVIDIA Parakeet TDT-CTC 110M (sherpa-onnx)"
-_PROGRAM_URL = "https://huggingface.co/nvidia/parakeet-tdt_ctc-110m"
+PROGRAM_DESCRIPTION = "NVIDIA Parakeet / Canary speech-to-text (sherpa-onnx)"
+_PROGRAM_URL = "https://github.com/k2-fsa/sherpa-onnx"
 
 
 def build_info(version: str = __version__, variant: str = "tdt-int8") -> Info:
     """Describe the service the way Home Assistant expects."""
+    spec = get_variant(variant)
     return Info(
         asr=[
             AsrProgram(
@@ -42,12 +44,12 @@ def build_info(version: str = __version__, variant: str = "tdt-int8") -> Info:
                 version=version,
                 models=[
                     AsrModel(
-                        name=f"parakeet-tdt_ctc-110m-{variant}",
-                        description=f"Parakeet TDT-CTC 110M ({variant})",
-                        attribution=Attribution(name="NVIDIA", url=_PROGRAM_URL),
+                        name=model_display_name(variant),
+                        description=f"{spec.model_name} ({variant})",
+                        attribution=Attribution(name="NVIDIA", url=spec.model_url),
                         installed=True,
-                        languages=["en"],
-                        version="36000",
+                        languages=list(spec.languages),
+                        version=spec.model_version,
                     )
                 ],
                 supports_transcript_streaming=False,
@@ -86,6 +88,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._channels = 1
         self._have_format = False
         self._too_long = False
+        self._requested_language: str | None = None
 
     # ------------------------------------------------------------------
     # Event handling
@@ -100,8 +103,12 @@ class ParakeetAsrHandler(AsyncEventHandler):
 
         if event.type == "transcribe":
             self._reset()
-            requested = event.data.get("language") if event.data else None
-            _LOGGER.debug("transcribe requested (language=%s, ignored)", requested)
+            self._requested_language = (
+                event.data.get("language") if event.data else None
+            )
+            _LOGGER.debug(
+                "transcribe requested (language=%s)", self._requested_language
+            )
             return True
 
         if event.type == "audio-start":
@@ -144,8 +151,9 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return True
 
         if event.type == "audio-stop":
-            text = await self._finish()
-            await self.write_event(Transcript(text=text, language="en").event())
+            language = resolve_language(self._variant, self._requested_language)
+            text = await self._finish(language)
+            await self.write_event(Transcript(text=text, language=language).event())
             return True
 
         _LOGGER.debug("ignoring unsupported event type: %s", event.type)
@@ -160,7 +168,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._have_format = False
         self._too_long = False
 
-    async def _finish(self) -> str:
+    async def _finish(self, language: str) -> str:
         """Decode the buffered utterance, returning "" on any failure."""
         if not self._pcm or self._too_long:
             _LOGGER.debug(
@@ -185,12 +193,18 @@ class ParakeetAsrHandler(AsyncEventHandler):
         try:
             async with self._lock:
                 text = await asyncio.to_thread(
-                    self._transcriber.transcribe, samples, rate
+                    self._transcriber.transcribe, samples, rate, language
                 )
         except Exception:  # noqa: BLE001 - a decode failure must not kill the connection
             _LOGGER.exception("transcription failed; sending empty transcript")
             return ""
 
         text = text.strip()
-        _LOGGER.info("transcript (%d samples @ %d Hz): %s", len(samples), rate, text)
+        _LOGGER.info(
+            "transcript (%d samples @ %d Hz, %s): %s",
+            len(samples),
+            rate,
+            language,
+            text,
+        )
         return text

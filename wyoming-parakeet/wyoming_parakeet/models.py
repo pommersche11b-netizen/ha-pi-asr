@@ -1,9 +1,10 @@
 """Model variants, file discovery and the sherpa-onnx recognizer wrapper.
 
-The four supported variants are int8 and fp32 exports of NVIDIA Parakeet
-TDT-CTC 110M, in transducer (TDT) and CTC flavours.  Files are located by glob
-so fp32 and int8 archives, whose internal names differ only by the ``.int8``
-infix, need no hardcoded paths.
+Variants are sherpa-onnx exports of NVIDIA NeMo models: Parakeet TDT-CTC 110M
+(English, transducer or CTC head), Parakeet TDT 0.6B v3 (25 European languages)
+and Canary 180M Flash (en/de/es/fr).  Files are located by glob so fp32 and
+int8 archives, whose internal names differ only by the ``.int8`` infix, need no
+hardcoded paths.
 """
 
 from __future__ import annotations
@@ -30,7 +31,12 @@ class Variant:
     archive: str
     sha256: str
     size_bytes: int
-    kind: str  # "transducer" or "ctc"
+    kind: str  # "transducer", "ctc" or "canary"
+    model_name: str = "parakeet-tdt_ctc-110m"
+    model_url: str = "https://huggingface.co/nvidia/parakeet-tdt_ctc-110m"
+    model_version: str = "36000"
+    languages: tuple[str, ...] = ("en",)
+    display_name: str = ""  # defaults to "<model_name>-<key>"
 
     @property
     def url(self) -> str:
@@ -74,6 +80,58 @@ VARIANTS: dict[str, Variant] = {
         size_bytes=455_000_000,
         kind="ctc",
     ),
+    "parakeet-v3-int8": Variant(
+        key="parakeet-v3-int8",
+        archive="sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+        sha256="1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
+        size_bytes=487211443,
+        kind="transducer",
+        model_name="parakeet-tdt-0.6b-v3",
+        model_url="https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+        model_version="v3",
+        display_name="parakeet-tdt-0.6b-v3-int8",
+        # The model detects the spoken language itself.
+        languages=(
+            "en",
+            "bg",
+            "hr",
+            "cs",
+            "da",
+            "nl",
+            "et",
+            "fi",
+            "fr",
+            "de",
+            "el",
+            "hu",
+            "it",
+            "lv",
+            "lt",
+            "mt",
+            "pl",
+            "pt",
+            "ro",
+            "sk",
+            "sl",
+            "es",
+            "sv",
+            "ru",
+            "uk",
+        ),  # fmt: skip
+    ),
+    "canary-int8": Variant(
+        key="canary-int8",
+        archive="sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8.tar.bz2",
+        sha256="7a38ed8b13f014ad632b09ff8d22e0c6f1359dd046af9235d281dfae841b9ab9",
+        size_bytes=153692328,
+        kind="canary",
+        model_name="canary-180m-flash",
+        model_url="https://huggingface.co/nvidia/canary-180m-flash",
+        model_version="flash",
+        display_name="canary-180m-flash-int8",
+        # Canary must be told the spoken language; it comes from the pipeline.
+        languages=("en", "de", "es", "fr"),
+    ),
 }
 
 DEFAULT_VARIANT = "tdt-int8"
@@ -96,8 +154,22 @@ def model_path(model_dir: Path, variant: str) -> Path:
 
 def model_display_name(variant: str) -> str:
     """Name shown to Home Assistant in the Wyoming ``info`` event."""
-    get_variant(variant)
-    return f"parakeet-tdt_ctc-110m-{variant}"
+    spec = get_variant(variant)
+    return spec.display_name or f"{spec.model_name}-{variant}"
+
+
+def resolve_language(variant: str, requested: str | None) -> str:
+    """Map a pipeline language (``de``, ``de-DE``, ``de_DE``) onto the variant's.
+
+    Falls back to the variant's first language when the request is missing or
+    unsupported.
+    """
+    languages = get_variant(variant).languages
+    if requested:
+        base = requested.replace("_", "-").split("-")[0].lower()
+        if base in languages:
+            return base
+    return languages[0]
 
 
 def _pick(directory: Path, stem: str, *, int8: bool) -> Path:
@@ -130,7 +202,9 @@ class ParakeetTranscriber:
     def variant(self) -> str:
         return self._variant
 
-    def transcribe(self, samples: np.ndarray, rate: int) -> str:
+    def transcribe(
+        self, samples: np.ndarray, rate: int, language: str | None = None
+    ) -> str:
         if samples.size == 0:
             return ""
 
@@ -138,6 +212,26 @@ class ParakeetTranscriber:
         stream.accept_waveform(rate, samples)
         self._recognizer.decode_stream(stream)
         return (stream.result.text or "").strip()
+
+
+class CanaryTranscriber(ParakeetTranscriber):
+    """Canary needs the source language up front; switch it per request."""
+
+    def __init__(self, recognizer: sherpa_onnx.OfflineRecognizer, variant: str) -> None:
+        super().__init__(recognizer, variant)
+        self._language = get_variant(variant).languages[0]
+
+    def transcribe(
+        self, samples: np.ndarray, rate: int, language: str | None = None
+    ) -> str:
+        wanted = resolve_language(self._variant, language)
+        if wanted != self._language:
+            config = self._recognizer.config
+            config.model_config.canary.src_lang = wanted
+            config.model_config.canary.tgt_lang = wanted
+            self._recognizer.recognizer.set_config(config)
+            self._language = wanted
+        return super().transcribe(samples, rate, wanted)
 
 
 def load_recognizer(path: Path, variant: str, num_threads: int = 4) -> Transcriber:
@@ -158,6 +252,15 @@ def load_recognizer(path: Path, variant: str, num_threads: int = 4) -> Transcrib
             model_type="nemo_transducer",
             decoding_method="greedy_search",
         )
+    elif spec.kind == "canary":
+        recognizer = sherpa_onnx.OfflineRecognizer.from_nemo_canary(
+            encoder=str(_pick(directory, "encoder", int8=spec.is_int8)),
+            decoder=str(_pick(directory, "decoder", int8=spec.is_int8)),
+            tokens=str(tokens),
+            src_lang=spec.languages[0],
+            tgt_lang=spec.languages[0],
+            num_threads=num_threads,
+        )
     else:
         recognizer = sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
             model=str(_pick(directory, "model", int8=spec.is_int8)),
@@ -168,4 +271,6 @@ def load_recognizer(path: Path, variant: str, num_threads: int = 4) -> Transcrib
     _LOGGER.info(
         "loaded %s recognizer from %s (%d threads)", variant, directory, num_threads
     )
+    if spec.kind == "canary":
+        return CanaryTranscriber(recognizer, variant)
     return ParakeetTranscriber(recognizer, variant)

@@ -19,7 +19,7 @@ services:
       - --model-dir
       - /data/models
       - --variant
-      - tdt-int8
+      - tdt-int8 # or parakeet-v3-int8 / canary-int8 for other languages
       - --num-threads
       - "4"
       - --max-seconds
