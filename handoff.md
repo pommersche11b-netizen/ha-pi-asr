@@ -6,11 +6,12 @@ Updated 2026-12-13. Repo: `/home/dennis/ha-parakeet-stt`, remote
 
 ## Current state
 
-- **Pushed:** up to v0.5.0 (`9a8cc25`). The Pi is running v0.4.x/0.5.0 with VAD on and works well
-  ("crazy fast", "works really well").
-- **Committed locally, not pushed: v0.6.0 (diagnostics, recordings, `vad_threshold`).** Hermes
-  worker built it; the lead reviewed every changed file, ran the tests and the container check
-  (results below). **Nothing has run on the Pi yet.** Say "push" to publish 0.6.0.
+- **Pushed:** v0.6.0 (`78cf658`, diagnostics, recordings, `vad_threshold`) and the audio guard
+  (`28a2ff5`) are on GitHub; `origin/main` = `28a2ff5` as of 2026-12-13. The Pi is still running
+  0.4.x/0.5.0 with VAD on, which works well ("crazy fast", "works really well"), so the next step
+  is updating it.
+- Hermes worker built 0.6.0; the lead reviewed every changed file, ran the tests and the container
+  check (results below). **Nothing of 0.6.0 has run on the Pi yet.**
 - Two small review fixes on top of Hermes' work in `recordings.py`: the file-name regex now ends
   in `\Z` (a trailing newline is rejected), the delete POST accepts only the exact path `delete`,
   and the page escapes the recording length.
@@ -79,7 +80,7 @@ microphones.
 | 0.3.2 | Download and unpack progress every 5 % with MB/s; single-pass unpack; discovery waits however long the download takes |
 | 0.4.0 | Voice lock (CAM++ speaker verification, enrolled from the next N commands, profile in `/data/models/voice_profile.json`); decode timing in the log |
 | 0.5.0 | `nemotron-int8` (Nemotron Speech Streaming 0.6B, 560 ms chunks, decodes while you speak; about 17x the compute of `tdt-int8`) |
-| 0.6.0 | `debug_recordings` WAV recorder + ingress download page, per-command `stream:`/`level:` diagnostics, `vad_threshold` (committed locally, not pushed) |
+| 0.6.0 | `debug_recordings` WAV recorder + ingress download page, per-command `stream:`/`level:` diagnostics, `vad_threshold` (pushed 2026-12-13) |
 
 ## Key facts and measurements
 
