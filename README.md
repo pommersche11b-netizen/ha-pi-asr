@@ -99,6 +99,34 @@ wyoming-parakeet/                   the add-on
   tests/                            unit + integration tests
 ```
 
+## Repository guard
+
+Audio recordings, transcript/subtitle files and the learned voice profile must never be
+committed: this repository is public and the add-on writes raw room audio. Two layers
+enforce it:
+
+- `.gitignore` keeps recordings and audio out of `git status`.
+- `scripts/check_no_audio.py` refuses them (by extension, by file signature so a renamed
+  WAV is still caught, and by the recorder's own file names) and runs from
+  `.githooks/pre-commit` on every commit. It judges the staged bytes, not the working
+  tree.
+
+Enable the hook once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+Audit everything already tracked, or check the index by hand:
+
+```sh
+python3 scripts/check_no_audio.py --all
+python3 scripts/check_no_audio.py --staged
+```
+
+A deliberate exception needs an entry in `.audio-allowlist` with a `# reason`.
+`git commit --no-verify` bypasses the hook, so CI or a reviewer is still the backstop.
+
 ## Licence and attribution
 
 Code here: MIT. Models: NVIDIA Parakeet TDT-CTC 110M
