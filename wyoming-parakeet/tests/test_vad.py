@@ -304,6 +304,57 @@ def test_pool_keeps_at_most_two_idle_detectors() -> None:
     assert len(pool._idle[0.7]) == VadPool.MAX_IDLE
 
 
+def _fake_sherpa(monkeypatch) -> dict:
+    """Stand-in for sherpa_onnx that records the config VadPool builds."""
+    import sys
+    import types
+    from pathlib import Path
+
+    captured: dict = {}
+
+    class Config:
+        def __init__(self) -> None:
+            self.silero_vad = types.SimpleNamespace()
+            self.sample_rate = 0
+            self.num_threads = 0
+
+    class Detector:
+        def __init__(self, config, buffer_size_in_seconds: float) -> None:
+            captured["config"] = config
+
+        def reset(self) -> None:
+            pass
+
+    module = types.ModuleType("sherpa_onnx")
+    setattr(module, "VadModelConfig", Config)
+    setattr(module, "VoiceActivityDetector", Detector)
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", module)
+    captured["model"] = Path("unused")
+    return captured
+
+
+def test_pool_passes_the_threshold_to_silero(monkeypatch) -> None:
+    from wyoming_parakeet.vad import SPEECH_THRESHOLD
+
+    captured = _fake_sherpa(monkeypatch)
+    model = captured["model"]
+
+    VadPool(model=model, silence_seconds=0.7).acquire()
+    assert captured["config"].silero_vad.threshold == SPEECH_THRESHOLD
+
+    VadPool(model=model, silence_seconds=0.7, threshold=0.7).acquire()
+    assert captured["config"].silero_vad.threshold == 0.7
+
+
+def test_parser_reads_the_vad_threshold() -> None:
+    from wyoming_parakeet.__main__ import build_parser
+
+    args = build_parser().parse_args(
+        ["--model-dir", "/tmp/m", "--vad", "--vad-threshold", "0.65"]
+    )
+    assert args.vad_threshold == 0.65
+
+
 async def test_without_vad_nothing_changes() -> None:
     fake = FakeTranscriber()
     handler = _handler(fake, vad_pool=None)

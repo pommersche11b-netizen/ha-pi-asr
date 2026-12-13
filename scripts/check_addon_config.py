@@ -31,6 +31,7 @@ ALLOWED_ARCH = {"aarch64", "amd64", "armv7", "armhf", "i386"}
 OPTIONAL = {
     "init",
     "ingress",
+    "ingress_port",
     "panel_icon",
     "panel_title",
     "ports",

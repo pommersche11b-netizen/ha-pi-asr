@@ -22,6 +22,9 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere a manylinux wheel 
   configurable silence length.
 - Optional voice lock: learns your voice from your next few commands, then ignores
   other voices.
+- Per-command diagnostics: `stream:` (arrival rate, gaps) and `level:` (SNR, noise floor,
+  clipping) log lines with actionable warnings, plus an optional WAV recorder
+  (`debug_recordings`) that you browse in the Home Assistant sidebar panel.
 - Serialises decodes behind one lock so two satellites cannot thrash four Pi cores.
 
 ## Performance

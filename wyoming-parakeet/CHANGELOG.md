@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0
+
+- Every command now logs two diagnosis lines before the transcript: `stream:` (audio
+  length against wall time, chunk count, longest gap) and `level:` (speech level, noise
+  floor, SNR, clipping, DC offset), plus one warning per problem found.
+- New option `vad_threshold` (default 0.5): how sure Silero must be that someone is
+  speaking. Raise it for noisy or hissy microphones that never stop "talking".
+- New option `debug_recordings` (default 0): keep the last N commands as WAV files with a
+  JSON sidecar (transcript, outcome, diagnosis) in `/share/parakeet-debug`, and browse,
+  play, download or delete them in **Open Web UI** (sidebar panel *Parakeet*, port 8099,
+  reachable only through Home Assistant ingress and localhost). With 0 the directory is
+  emptied at start.
+
 ## 0.5.0
 
 - New `variant: nemotron-int8`: NVIDIA Nemotron Speech Streaming 0.6B (English, 560 ms

@@ -21,6 +21,11 @@ configuration:
     description: >-
       How long you must be silent before the command counts as finished (with voice
       activity detection on). Home Assistant's default is 0.7.
+  vad_threshold:
+    name: Speech detection threshold
+    description: >-
+      How sure Silero must be that someone is speaking (0.1–0.95). Raise it (0.6–0.7) for
+      noisy or hissy microphones that never seem to stop talking.
   voice_lock:
     name: Voice lock
     description: >-
@@ -40,5 +45,10 @@ configuration:
     description: >-
       Forget the learned voice at the next start and learn it again from the next
       commands. Switch it off again afterwards.
+  debug_recordings:
+    name: Keep recordings for troubleshooting
+    description: >-
+      Keep the last N commands as WAV files for troubleshooting; download them from Open Web
+      UI. 0 = off and deletes them. Recordings are raw room audio.
   log_level:
     name: Log level
