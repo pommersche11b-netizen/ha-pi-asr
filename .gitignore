@@ -7,4 +7,26 @@ __pycache__/
 .ruff_cache/
 data/
 notes/hermes-run.log
+notes/*.log
+
+# Never commit audio, transcript artifacts or the learned voice profile.
+# scripts/check_no_audio.py enforces this in the pre-commit hook; this list
+# only keeps such files out of `git status`.
+*.wav
+*.wave
+*.mp3
+*.flac
+*.ogg
+*.opus
+*.m4a
+*.aac
+*.wma
+*.aiff
+*.caf
+*.amr
+*.pcm
+*.srt
+*.vtt
+voice_profile.json
+parakeet-debug/
 

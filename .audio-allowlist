@@ -1,0 +1,4 @@
+# Paths this repository may commit even though the audio guard would refuse them.
+# One pattern per line (shell wildcards), optionally followed by `# reason`.
+# Keep this empty unless there is a real, reviewed reason: an entry here is a
+# standing exception, and `git commit --no-verify` bypasses the guard entirely.
