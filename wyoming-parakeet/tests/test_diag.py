@@ -1,0 +1,95 @@
+"""Diagnostics: level statistics from the audio and warnings from the arrival."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from wyoming_parakeet.diag import ArrivalStats, diagnose
+
+RATE = 16000
+
+
+def _clock(times: list[float]):
+    """A monotonic clock that returns ``times`` in order."""
+    pending = iter(times)
+    return lambda: next(pending)
+
+
+def _arrival(chunk_seconds: float, chunks: int, wall_seconds: float) -> ArrivalStats:
+    """Feed ``chunks`` chunks and make the whole stream take ``wall_seconds``."""
+    times = [i * wall_seconds / chunks for i in range(chunks)]
+    times.append(wall_seconds)
+    arrival = ArrivalStats(clock=_clock(times))
+    for _ in range(chunks):
+        arrival.chunk(chunk_seconds)
+    return arrival
+
+
+def _sine(peak_dbfs: float = -20.0, noise_dbfs: float = -60.0) -> np.ndarray:
+    """One second of noise, then one second of sine over the same noise."""
+    rng = np.random.default_rng(0)
+    n = RATE
+    noise = 10 ** (noise_dbfs / 20) * rng.standard_normal(n)
+    t = np.arange(n) / RATE
+    tone = 10 ** (peak_dbfs / 20) * np.sin(2 * np.pi * 220 * t)
+    return np.concatenate((noise, tone + noise)).astype(np.float32)
+
+
+def test_levels_of_a_sine_over_noise() -> None:
+    diagnosis = diagnose(_sine(), RATE, _arrival(0.5, 4, 2.0))
+
+    # A sine's RMS is 3 dB below its peak, so -20 dBFS peak reads as -23 dBFS.
+    assert diagnosis.speech_dbfs == pytest.approx(-23.0, abs=1.0)
+    assert diagnosis.noise_dbfs == pytest.approx(-60.0, abs=1.0)
+    assert diagnosis.snr_db > 30
+    assert diagnosis.realtime == pytest.approx(1.0)
+    assert diagnosis.warnings() == []
+
+
+def test_lines_name_the_measurements() -> None:
+    diagnosis = diagnose(_sine(), RATE, _arrival(0.5, 4, 2.0))
+
+    assert diagnosis.stream_line().startswith("stream: 2.0s audio in 2.0s wall")
+    assert "4 chunks" in diagnosis.stream_line()
+    assert diagnosis.level_line().startswith("level: speech -23 dBFS")
+    assert diagnosis.tag() == "snr37_rt1.00"
+
+
+def test_slow_arrival_warns_about_real_time() -> None:
+    # 3 s of audio took 12 s to arrive: a client that throttles its upload.
+    diagnosis = diagnose(_sine(), RATE, _arrival(0.75, 4, 12.0))
+
+    assert diagnosis.realtime == pytest.approx(0.25)
+    assert any("real time" in warning for warning in diagnosis.warnings())
+
+
+def test_clipping_warns() -> None:
+    samples = _sine()
+    samples[::100] = 1.0  # 1 % of the samples at full scale
+
+    diagnosis = diagnose(samples, RATE, _arrival(0.5, 4, 2.0))
+
+    assert diagnosis.clipped_percent >= 0.5
+    assert any("clipped" in warning for warning in diagnosis.warnings())
+
+
+def test_dc_offset_warns() -> None:
+    diagnosis = diagnose(_sine() + 0.05, RATE, _arrival(0.5, 4, 2.0))
+
+    assert diagnosis.dc_offset == pytest.approx(0.05, abs=0.01)
+    assert any("DC offset" in warning for warning in diagnosis.warnings())
+
+
+def test_quiet_speech_warns() -> None:
+    diagnosis = diagnose(_sine(-45.0, -70.0), RATE, _arrival(0.5, 4, 2.0))
+
+    assert diagnosis.speech_dbfs < -35
+    assert any("quiet speech" in warning for warning in diagnosis.warnings())
+
+
+def test_short_stream_is_not_judged_for_arrival_rate() -> None:
+    # Home Assistant's pre-roll burst: 0.1 s in 0.5 s wall is not a slow client.
+    diagnosis = diagnose(_sine(), RATE, _arrival(0.05, 2, 0.5))
+
+    assert not any("real time" in warning for warning in diagnosis.warnings())

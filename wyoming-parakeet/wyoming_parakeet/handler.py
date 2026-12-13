@@ -24,8 +24,10 @@ from wyoming.vad import VoiceStarted, VoiceStopped
 
 from . import __version__
 from .audio import pcm_to_float32
+from .diag import ArrivalStats, diagnose
 from .models import get_variant, model_display_name, resolve_language
 from .protocols import StreamSession, Transcriber
+from .recordings import Recorder
 from .vad import VAD_SAMPLE_RATE, Endpointer, VadPool, silence_for
 from .voicelock import VoiceLock
 
@@ -88,6 +90,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         vad_pool: VadPool | None = None,
         no_speech_seconds: float = NO_SPEECH_SECONDS,
         voice_lock: VoiceLock | None = None,
+        recorder: Recorder | None = None,
     ) -> None:
         super().__init__(reader, writer)
         self._transcriber = transcriber
@@ -107,6 +110,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._requested_language: str | None = None
 
         self._voice_lock = voice_lock
+        self._recorder = recorder
+        self._arrival = ArrivalStats()
         self._stream: StreamSession | None = None  # streaming models only
         self._stream_carry = b""
         self._stream_seconds = 0.0  # compute spent decoding while audio arrived
@@ -179,6 +184,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
 
             chunk = AudioChunk.from_event(event)
             audio = chunk.audio
+            frame_bytes = self._rate * self._width * self._channels
+            self._arrival.chunk(len(audio) / frame_bytes if frame_bytes else 0.0)
             if self._clock_ms is None:
                 self._clock_ms = chunk.timestamp or self._start_ms or 0
             self._pcm.extend(audio)
@@ -325,6 +332,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             self._stream = None
 
     def _reset(self) -> None:
+        self._arrival = ArrivalStats()
         self._stream = None
         self._stream_carry = b""
         self._stream_seconds = 0.0
@@ -347,6 +355,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         pcm = bytes(self._pcm)
         rate, width, channels = self._rate, self._width, self._channels
         stream, streamed = self._stream, self._stream_seconds
+        arrival = self._arrival
         self._reset()
 
         try:
@@ -361,7 +370,14 @@ class ParakeetAsrHandler(AsyncEventHandler):
         try:
             async with self._lock:
                 return await asyncio.to_thread(
-                    self._decode, samples, rate, language, seconds, stream, streamed
+                    self._decode,
+                    samples,
+                    rate,
+                    language,
+                    seconds,
+                    stream,
+                    streamed,
+                    arrival,
                 )
         except Exception:  # noqa: BLE001 - a decode failure must not kill the connection
             _LOGGER.exception("transcription failed; sending empty transcript")
@@ -375,8 +391,34 @@ class ParakeetAsrHandler(AsyncEventHandler):
         seconds: float,
         stream: StreamSession | None = None,
         streamed: float = 0.0,
+        arrival: ArrivalStats | None = None,
     ) -> str:
-        """Voice-lock check plus decode; runs in a worker thread under the lock."""
+        """Diagnose, record, voice-lock check and decode, in a worker thread."""
+        diagnosis = diagnose(samples, rate, arrival or ArrivalStats())
+        _LOGGER.info(diagnosis.stream_line())
+        _LOGGER.info(diagnosis.level_line())
+        for warning in diagnosis.warnings():
+            _LOGGER.warning(warning)
+        text, outcome = self._recognise(
+            samples, rate, language, seconds, stream, streamed
+        )
+        if self._recorder is not None:
+            try:
+                self._recorder.save(samples, rate, diagnosis, text, outcome)
+            except OSError:
+                _LOGGER.exception("could not save recording")
+        return text
+
+    def _recognise(
+        self,
+        samples: np.ndarray,
+        rate: int,
+        language: str,
+        seconds: float,
+        stream: StreamSession | None,
+        streamed: float,
+    ) -> tuple[str, str]:
+        """Voice-lock check plus decode; returns (text, outcome)."""
         lock = self._voice_lock
         voice = ""
         embedding = None
@@ -395,7 +437,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
                         lock.threshold,
                         check_ms,
                     )
-                    return ""
+                    return "", "rejected"
                 voice = f", voice {score:.2f} ok in {check_ms:.0f} ms"
             else:
                 voice = f", voice enrolling {lock.enrolled_count + 1}/{lock.samples}"
@@ -424,4 +466,4 @@ class ParakeetAsrHandler(AsyncEventHandler):
         )
         if lock is not None and embedding is not None and text and not lock.enrolled:
             lock.enrol(embedding, seconds)
-        return text
+        return text, "ok" if text else "empty"

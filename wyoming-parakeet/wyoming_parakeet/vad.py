@@ -190,10 +190,16 @@ class VadPool:
     MAX_IDLE = 2
 
     def __init__(
-        self, model: Path, silence_seconds: float, max_speech_seconds: float = 30.0
+        self,
+        model: Path,
+        silence_seconds: float,
+        max_speech_seconds: float = 30.0,
+        threshold: float = SPEECH_THRESHOLD,
     ) -> None:
         self._model = str(model)
         self.silence_seconds = silence_seconds
+        #: How sure Silero must be that a window is speech.
+        self.threshold = threshold
         # sherpa defaults this to 20 s, then quietly ends speech after 0.1 s of
         # silence; keep it beyond the handler's own max_seconds cap.
         self._max_speech = max_speech_seconds + 5.0
@@ -207,7 +213,7 @@ class VadPool:
         config.silero_vad.model = self._model
         config.silero_vad.min_silence_duration = silence_seconds
         config.silero_vad.min_speech_duration = MIN_SPEECH_SECONDS
-        config.silero_vad.threshold = SPEECH_THRESHOLD
+        config.silero_vad.threshold = self.threshold
         config.silero_vad.max_speech_duration = self._max_speech
         config.sample_rate = VAD_SAMPLE_RATE
         config.num_threads = 1

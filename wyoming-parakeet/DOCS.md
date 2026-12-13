@@ -13,10 +13,12 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 | `max_seconds` | int 5–120 | `30` | Longest accepted utterance. Anything longer returns an empty transcript instead of blocking the CPU. |
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
 | `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. |
+| `vad_threshold` | float 0.1–0.95 | `0.5` | With `vad` on: how sure Silero must be that someone is speaking. Raise it for a noisy or hissy microphone. |
 | `voice_lock` | bool | `false` | Only transcribe your voice. See [Voice lock](#voice-lock). |
 | `voice_lock_samples` | int 1–20 | `3` | How many of your next commands are used to learn your voice. |
 | `voice_lock_threshold` | float 0.05–0.95 | `0.5` | Minimum similarity to your voice. Higher is stricter. |
 | `voice_lock_reset` | bool | `false` | Forget the learned voice at the next start and learn it again. Switch off afterwards. |
+| `debug_recordings` | int 0–500 | `0` | Keep the last N commands as WAV files for troubleshooting; download them from **Open Web UI**. 0 = off and deletes them. See [Diagnosing a device that works badly](#diagnosing-a-device-that-works-badly). |
 | `log_level` | `DEBUG`, `INFO`, `WARNING`, `ERROR` | `INFO` | Log verbosity. `DEBUG` logs every Wyoming event. |
 
 ## Models
@@ -184,12 +186,20 @@ port 10300.
 
 ## Reading the log
 
-Every command logs one line:
+Every command logs three lines (since 0.6.0): how the audio arrived, what it sounds
+like, and the transcript:
 
 ```
+stream: 2.8s audio in 2.9s wall (0.97x real time), 43 chunks, longest gap 0.08s
+level: speech -24 dBFS, noise floor -58 dBFS, SNR 34 dB, clipped 0.0%, DC offset 0.001
 transcript (2.8s audio, decode 410 ms, RTF 0.15, pipeline language de): Licht an
 ```
 
+- **stream**: audio length, how long it took to arrive, the number of chunks and the
+  longest pause between two of them.
+- **level**: loudness of the speech and of the room noise, their difference (SNR), the
+  share of clipped samples and the DC offset. See
+  [Diagnosing a device that works badly](#diagnosing-a-device-that-works-badly).
 - **audio**: length of the command after voice activity detection cut it.
 - **decode**: time spent transcribing. **RTF** is decode time divided by audio length:
   0.15 means a 2.8 s command took 0.42 s.
@@ -197,6 +207,36 @@ transcript (2.8s audio, decode 410 ms, RTF 0.15, pipeline language de): Licht an
   detects the spoken language itself, so `en` here does not mean German was heard as
   English. `canary-int8` uses this language, and the English-only models ignore it.
 - **voice**: with the voice lock on, the similarity score and how long the check took.
+
+## Diagnosing a device that works badly
+
+Every command now leaves a `stream:` line, a `level:` line and, when something is wrong,
+one warning per finding. The warning names the cause and what to try:
+
+| Warning | What it means | What to do |
+|---|---|---|
+| `audio arrived at 0.30x real time` | The device uploaded its recording slower than it was recorded. The command was still decoded, but late. | Update the Home Assistant Companion App (or the satellite firmware) on that device. Compare it with another trigger: if the wake word is slow too, it is the device; if only the mic button is slow, it is the app's upload path. |
+| `low signal-to-noise ratio (11 dB)` / `high noise floor (-38 dBFS)` | Hiss, hum or room noise is as loud as the voice. Silero VAD hears speech all the time, so commands end late or the transcript is garbage. | Raise `vad_threshold` (0.6–0.7), move the device closer to where you speak, or, in a browser client, switch on noise suppression. |
+| `N% of samples clipped` | The microphone preamp is overdriven; peaks are flattened and the words are distorted. | Lower the microphone gain on that device. |
+| `DC offset 0.043` | A constant bias in the samples, typical of a faulty capture path. | Usually a hardware or driver bug on the satellite; nothing in this add-on can fix it. |
+| `2.4s gap between audio chunks` | The client stopped sending mid-command. | Wi-Fi coverage at that spot, or a device that went to sleep. Check the router before the add-on. |
+| `quiet speech (-47 dBFS)` | The voice is far below the noise the VAD reacts to. | Speak closer, or raise the microphone gain. |
+
+### Comparing two devices
+
+Wyoming does not tell the add-on which device spoke, so match recordings by time.
+
+1. Set `debug_recordings: 20` and restart the add-on.
+2. Say the same phrase on device A, then on device B.
+3. Open **Open Web UI** (sidebar panel *Parakeet*) and play the two files, or click
+   *Download all (zip)*. They are also in `/share/parakeet-debug` (via the Samba or SSH
+   add-on).
+4. Compare `level:` and `stream:` in the table next to each player: the device with the
+   lower SNR, the higher noise floor or the slower arrival is the culprit.
+
+**Privacy:** the recordings are raw room audio, including what was said around the
+command. Set `debug_recordings` back to `0` when you are done: the add-on deletes all
+files at the next start. Deleting them in the web page empties the folder immediately.
 
 ## Troubleshooting
 

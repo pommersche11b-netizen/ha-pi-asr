@@ -21,6 +21,11 @@ configuration:
     description: >-
       Wie lange du schweigen musst, bis der Befehl als beendet gilt (bei aktiver
       Sprachaktivitätserkennung). Standard in Home Assistant: 0,7.
+  vad_threshold:
+    name: Schwelle der Spracherkennung
+    description: >-
+      Wie sicher Silero sein muss, dass jemand spricht (0,1–0,95). Höher setzen (0,6–0,7)
+      bei lauten oder rauschenden Mikrofonen, die nie aufhören zu sprechen.
   voice_lock:
     name: Stimmsperre
     description: >-
@@ -41,5 +46,10 @@ configuration:
     description: >-
       Die gelernte Stimme beim nächsten Start vergessen und aus den nächsten Befehlen neu
       lernen. Danach wieder ausschalten.
+  debug_recordings:
+    name: Aufnahmen zur Fehlersuche behalten
+    description: >-
+      Die letzten N Befehle als WAV-Dateien zur Fehlersuche behalten; herunterladen über
+      die Open Web UI. 0 = aus und löscht sie. Aufnahmen sind rohes Raum-Audio.
   log_level:
     name: Protokollstufe

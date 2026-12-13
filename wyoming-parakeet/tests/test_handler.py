@@ -261,6 +261,59 @@ async def test_unknown_event_type_is_ignored() -> None:
     assert handler.sent == []
 
 
+# ------------------------------------------------------------------- recorder
+
+
+def _sidecar(path) -> dict:
+    import json
+
+    return json.loads(path.with_suffix(".json").read_text())
+
+
+async def test_recorder_saves_one_wav_with_the_outcome(tmp_path) -> None:
+    from wyoming_parakeet.recordings import Recorder
+
+    recorder = Recorder(tmp_path / "rec", keep=5)
+    handler = _handler(FakeTranscriber("hello world"), recorder=recorder)
+
+    await _utterance(handler, seconds=1.0)
+
+    files = recorder.files()
+    assert len(files) == 1
+    meta = _sidecar(files[0])
+    assert meta["outcome"] == "ok"
+    assert meta["text"] == "hello world"
+    assert meta["seconds"] == 1.0
+    assert meta["stream"].startswith("stream:")
+    assert meta["level"].startswith("level:")
+
+
+async def test_recorder_marks_a_voice_lock_rejection(tmp_path) -> None:
+    from wyoming_parakeet.recordings import Recorder
+    from wyoming_parakeet.voicelock import VoiceLock
+
+    # The "audio" is the embedding itself, so every command is a stranger here.
+    lock = VoiceLock(
+        tmp_path / "profile.json",
+        samples=1,
+        threshold=0.5,
+        embed=lambda audio, rate: np.array([0.0, 1.0], dtype=np.float32),
+    )
+    assert lock.enrol(np.array([1.0, 0.0], dtype=np.float32), seconds=2.0)
+
+    recorder = Recorder(tmp_path / "rec", keep=5)
+    fake = FakeTranscriber("must not be reached")
+    handler = _handler(fake, voice_lock=lock, recorder=recorder)
+
+    await _utterance(handler, seconds=1.5)
+
+    assert handler.sent[-1].data["text"] == ""
+    assert fake.calls == []
+    files = recorder.files()
+    assert len(files) == 1
+    assert _sidecar(files[0])["outcome"] == "rejected"
+
+
 async def test_lock_serialises_decodes() -> None:
     class Slow(FakeTranscriber):
         concurrent = 0

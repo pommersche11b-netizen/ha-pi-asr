@@ -16,6 +16,7 @@ from wyoming.server import AsyncTcpServer
 from . import __version__
 from .handler import ParakeetAsrHandler
 from .protocols import Transcriber
+from .recordings import Recorder, serve_web
 from .vad import VadPool
 from .voicelock import (
     DEFAULT_SAMPLES,
@@ -33,7 +34,7 @@ WARMUP_RATE = 16000
 
 def build_parser() -> argparse.ArgumentParser:
     from .models import DEFAULT_VARIANT, VARIANTS
-    from .vad import DEFAULT_SILENCE_SECONDS
+    from .vad import DEFAULT_SILENCE_SECONDS, SPEECH_THRESHOLD
 
     parser = argparse.ArgumentParser(
         prog="wyoming_parakeet",
@@ -70,6 +71,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="seconds of silence that end a voice command (with --vad)",
     )
     parser.add_argument(
+        "--vad-threshold",
+        type=float,
+        default=SPEECH_THRESHOLD,
+        help="how sure Silero must be that a window is speech, 0.05-0.95 (with --vad)",
+    )
+    parser.add_argument(
         "--voice-lock",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -97,6 +104,23 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="download the model if it is missing",
+    )
+    parser.add_argument(
+        "--debug-recordings",
+        type=int,
+        default=0,
+        help="keep the last N commands as WAV files for troubleshooting (0 = off)",
+    )
+    parser.add_argument(
+        "--debug-dir",
+        default="/share/parakeet-debug",
+        help="where --debug-recordings writes its WAV files",
+    )
+    parser.add_argument(
+        "--web-port",
+        type=int,
+        default=0,
+        help="serve the recordings page on this port (0 = off)",
     )
     parser.add_argument(
         "--log-level",
@@ -134,6 +158,7 @@ async def serve(
     lock: asyncio.Lock | None = None,
     vad_pool: VadPool | None = None,
     voice_lock: VoiceLock | None = None,
+    recorder: Recorder | None = None,
 ) -> None:
     host, port = _split_uri(uri)
     lock = lock if lock is not None else asyncio.Lock()
@@ -146,16 +171,23 @@ async def serve(
         lock=lock,
         vad_pool=vad_pool,
         voice_lock=voice_lock,
+        recorder=recorder,
     )
     server = AsyncTcpServer(host=host, port=port)
     _LOGGER.info(
         "listening on %s (variant=%s, vad=%s, voice lock=%s)",
         uri,
         variant,
-        f"on, {vad_pool.silence_seconds:g}s silence" if vad_pool else "off",
+        _vad_state(vad_pool),
         _lock_state(voice_lock),
     )
     await server.run(handler_factory)
+
+
+def _vad_state(pool: VadPool | None) -> str:
+    if pool is None:
+        return "off"
+    return f"on, {pool.silence_seconds:g}s silence, threshold {pool.threshold:g}"
 
 
 def _lock_state(lock: VoiceLock | None) -> str:
@@ -181,6 +213,18 @@ def main(argv: list[str] | None = None) -> int:
         _LOGGER.error("--vad-silence-seconds must be between 0.05 and 10")
         return 2
 
+    if args.vad and not 0.05 <= args.vad_threshold <= 0.95:
+        _LOGGER.error("--vad-threshold must be between 0.05 and 0.95")
+        return 2
+
+    if not 0 <= args.debug_recordings <= 500:
+        _LOGGER.error("--debug-recordings must be between 0 and 500")
+        return 2
+
+    if not 0 <= args.web_port <= 65535:
+        _LOGGER.error("--web-port must be between 0 and 65535")
+        return 2
+
     if args.voice_lock and not (
         1 <= args.voice_lock_samples <= 20 and 0.0 < args.voice_lock_threshold < 1.0
     ):
@@ -189,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
 
     vad_pool: VadPool | None = None
     voice_lock: VoiceLock | None = None
+    recorder: Recorder | None = None
     try:
         path = ensure_model(args.model_dir, args.variant, allow_download=args.download)
         transcriber = load_recognizer(path, args.variant, args.num_threads)
@@ -197,7 +242,10 @@ def main(argv: list[str] | None = None) -> int:
 
             vad_model = ensure_vad_model(args.model_dir, allow_download=args.download)
             vad_pool = VadPool(
-                vad_model, args.vad_silence_seconds, max_speech_seconds=args.max_seconds
+                vad_model,
+                args.vad_silence_seconds,
+                max_speech_seconds=args.max_seconds,
+                threshold=args.vad_threshold,
             )
             vad_pool.release(vad_pool.acquire())  # build one now, not on first use
         if args.voice_lock:
@@ -217,6 +265,33 @@ def main(argv: list[str] | None = None) -> int:
         _LOGGER.exception("failed to prepare %s recognizer", args.variant)
         return 1
 
+    if args.debug_recordings > 0 or args.web_port > 0:
+        try:
+            recorder = Recorder(Path(args.debug_dir), args.debug_recordings)
+        except OSError:
+            _LOGGER.exception(
+                "cannot use debug directory %s; continuing without recordings",
+                args.debug_dir,
+            )
+    if recorder is not None:
+        _LOGGER.info(
+            "recordings: %s",
+            f"keeping the last {recorder.keep} in {recorder.directory}"
+            if recorder.keep > 0
+            else f"off, {recorder.directory} is empty",
+        )
+    if args.web_port > 0:
+        if recorder is not None:
+            try:
+                serve_web(recorder, args.web_port)
+            except OSError:
+                _LOGGER.exception(
+                    "cannot serve the recordings page on port %d; continuing",
+                    args.web_port,
+                )
+        else:
+            _LOGGER.error("recordings page needs a debug directory; not starting it")
+
     try:
         warm_up(transcriber)
     except Exception:  # noqa: BLE001 - a failed warm-up is not fatal
@@ -231,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
                 variant=args.variant,
                 vad_pool=vad_pool,
                 voice_lock=voice_lock,
+                recorder=recorder,
             )
         )
     except KeyboardInterrupt:
