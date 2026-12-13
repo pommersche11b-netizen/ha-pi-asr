@@ -184,8 +184,8 @@ async def test_empty_audio_yields_empty_transcript() -> None:
     assert fake.calls == []
 
 
-async def test_too_long_audio_yields_empty_transcript() -> None:
-    fake = FakeTranscriber()
+async def test_too_long_audio_transcribes_what_arrived() -> None:
+    fake = FakeTranscriber("hello world")
     handler = _handler(fake, max_seconds=0.5)
 
     await handler.handle_event(_start())
@@ -193,13 +193,17 @@ async def test_too_long_audio_yields_empty_transcript() -> None:
     await handler.handle_event(_chunk(_pcm(0.4)))  # now 0.8 s > 0.5 s
     assert handler._too_long is True
 
+    # The cap is enforced by truncation: neither the buffer nor the decode may
+    # grow past max_seconds, even when a chunk would overshoot it.
+    assert len(handler._pcm) == 16000  # 0.5 s of 16 kHz 16-bit mono
     buffered = len(handler._pcm)
     await handler.handle_event(_chunk(_pcm(0.4)))  # ignored once flagged
     assert len(handler._pcm) == buffered
 
     await handler.handle_event(Event("audio-stop", {}))
-    assert handler.sent[-1].data["text"] == ""
-    assert fake.calls == []
+    assert handler.sent[-1].data["text"] == "hello world"
+    assert len(fake.calls) == 1
+    assert fake.calls[0][0].shape == (8000,)  # exactly max_seconds, not 0.8 s
 
 
 async def test_chunk_before_start_is_ignored() -> None:
@@ -427,6 +431,27 @@ class FakeStreaming(FakeTranscriber):
                 return outer.text
 
         return Session()
+
+
+async def test_cap_crossing_chunk_reaches_the_streaming_recognizer() -> None:
+    # The chunk that crosses max_seconds is part of what arrived, so it has to
+    # be decoded while speaking as well; otherwise the streaming transcript
+    # silently loses its tail.  Only the part inside the cap is fed, and it is
+    # fed frame-aligned.
+    fake = FakeStreaming()
+    handler = _handler(fake, max_seconds=0.1)  # 1600 samples; 64 ms chunks
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.064)))
+    assert handler._too_long is False
+    await handler.handle_event(_chunk(_pcm(0.064)))  # crosses the cap
+    assert handler._too_long is True
+    await handler.handle_event(_chunk(_pcm(0.064)))  # ignored
+    await handler.handle_event(Event("audio-stop", {}))
+
+    assert fake.fed == [1024, 576]  # 1024 + the 576 samples inside the cap
+    assert handler.sent[-1].data["text"] == "streamed text"
+    assert fake.calls == []  # no batch decode
 
 
 async def test_streaming_model_is_fed_per_chunk_and_finished_once() -> None:

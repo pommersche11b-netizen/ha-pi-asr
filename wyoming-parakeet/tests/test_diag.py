@@ -93,3 +93,35 @@ def test_short_stream_is_not_judged_for_arrival_rate() -> None:
     diagnosis = diagnose(_sine(), RATE, _arrival(0.05, 2, 0.5))
 
     assert not any("real time" in warning for warning in diagnosis.warnings())
+
+
+def test_silence_is_not_reported_as_a_noisy_microphone() -> None:
+    # Digital silence measures 0 dB SNR by construction; warning about noise,
+    # SNR or quiet speech there would invent three problems from nothing.
+    diagnosis = diagnose(
+        np.zeros(RATE * 2, dtype=np.float32), RATE, _arrival(0.5, 4, 2.0)
+    )
+
+    warnings = diagnosis.warnings()
+    assert any("no audible speech" in warning for warning in warnings)
+    assert not any("signal-to-noise" in warning for warning in warnings)
+    assert not any("noise floor" in warning for warning in warnings)
+    assert not any("quiet speech" in warning for warning in warnings)
+
+
+def test_quiet_speech_is_not_told_to_raise_the_vad_threshold() -> None:
+    # Raising vad_threshold on a quiet voice makes it less likely to be heard.
+    diagnosis = diagnose(_sine(-45.0, -70.0), RATE, _arrival(0.5, 4, 2.0))
+
+    assert not any("vad_threshold" in warning for warning in diagnosis.warnings())
+
+
+def test_arrival_wall_is_frozen_at_the_last_chunk() -> None:
+    arrival = ArrivalStats(clock=_clock([0.0, 1.0, 2.0]))
+    arrival.chunk(0.5)
+    arrival.chunk(0.5)
+    arrival.freeze()
+
+    # A later clock read (decode time) must not extend the wall figure.
+    assert arrival.wall_seconds() == pytest.approx(2.0)
+    assert arrival.wall_seconds() == pytest.approx(2.0)

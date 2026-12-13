@@ -24,6 +24,10 @@ QUIET_SPEECH_DBFS = -35.0
 CLIPPED_PERCENT = 0.5
 DC_OFFSET = 0.02
 
+#: Below this the recording holds no audible speech, so judging its SNR or
+#: loudness would invent a problem: digital silence measures as 0 dB SNR.
+NO_SIGNAL_DBFS = -60.0
+
 
 @dataclass
 class ArrivalStats:
@@ -35,6 +39,8 @@ class ArrivalStats:
     chunks: int = 0
     longest_gap: float = 0.0
     received_seconds: float = 0.0
+    #: Set by :meth:`freeze`: decode latency must not leak into arrival timing.
+    frozen_wall: float | None = None
 
     def chunk(self, seconds: float) -> None:
         self.received_seconds += seconds
@@ -47,9 +53,16 @@ class ArrivalStats:
         self.chunks += 1
 
     def wall_seconds(self) -> float:
+        if self.frozen_wall is not None:
+            return self.frozen_wall
         if self.first is None:
             return 0.0
         return max(self.clock() - self.first, 0.0)
+
+    def freeze(self) -> None:
+        """Stop the wall clock now, before a decode that can take milliseconds."""
+        if self.frozen_wall is None:
+            self.frozen_wall = self.wall_seconds()
 
 
 @dataclass
@@ -104,15 +117,26 @@ class Diagnosis:
                 f"{self.longest_gap:.1f}s gap between audio chunks: the client "
                 "stalled or the network dropped"
             )
-        if self.snr_db < LOW_SNR_DB:
+        # A recording with no audible speech measures as 0 dB SNR by
+        # construction (both percentiles are the same silence), so judging its
+        # noise floor, SNR or loudness would invent problems.
+        if self.speech_dbfs < NO_SIGNAL_DBFS and self.noise_dbfs < NO_SIGNAL_DBFS:
             found.append(
-                f"low signal-to-noise ratio ({self.snr_db:.0f} dB): noisy or distant "
-                "microphone; try a higher vad_threshold"
+                f"no audible speech ({self.speech_dbfs:.0f} dBFS): the client sent "
+                "silence, or the microphone is muted; nothing to transcribe"
             )
+            return found
         if self.noise_dbfs > HIGH_NOISE_DBFS:
             found.append(
                 f"high noise floor ({self.noise_dbfs:.0f} dBFS): hiss, hum or "
-                "room noise"
+                "room noise; move the device away from the noise, or lower the "
+                "microphone gain"
+            )
+        elif self.snr_db < LOW_SNR_DB:
+            found.append(
+                f"low signal-to-noise ratio ({self.snr_db:.0f} dB): the voice is "
+                "close to the room noise; speak closer, or move the device away "
+                "from the noise"
             )
         if self.speech_dbfs < QUIET_SPEECH_DBFS:
             found.append(
