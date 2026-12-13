@@ -10,7 +10,10 @@ configuration:
     description: Threads für die Transkription (4 auf einem Raspberry Pi 4).
   max_seconds:
     name: Maximale Länge einer Äußerung
-    description: Längere Aufnahmen ergeben ein leeres Transkript.
+    description: >-
+      Längste angenommene Äußerung, gezählt in Audio-Sekunden. Wenn das Limit erreicht
+      ist, wird das bereits Eingegangene transkribiert; ein langsam hochladendes Gerät
+      kann dafür in Echtzeit deutlich länger brauchen.
   vad:
     name: Sprachaktivitätserkennung
     description: >-
@@ -26,6 +29,14 @@ configuration:
     description: >-
       Wie sicher Silero sein muss, dass jemand spricht (0,1–0,95). Höher setzen (0,6–0,7)
       bei lauten oder rauschenden Mikrofonen, die nie aufhören zu sprechen.
+  slow_client:
+    name: Kompatibilität für langsame Geräte
+    description: >-
+      Für Geräte, die deutlich langsamer als Echtzeit hochladen. Setzt die
+      Sprachaktivitätserkennung voraus. Jeder Befehl wird gemessen; nur wenn
+      Audio deutlich langsamer als Echtzeit ankommt, endet ein Stream, der 8 s
+      lang nichts mehr sendet (der bereits eingegangene Ton wird
+      transkribiert). Schneller werden solche Geräte dadurch nicht.
   voice_lock:
     name: Stimmsperre
     description: >-

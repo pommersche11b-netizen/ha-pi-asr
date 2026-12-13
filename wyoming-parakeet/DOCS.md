@@ -10,10 +10,11 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 |---|---|---|---|
 | `variant` | see [Models](#models) | `tdt-int8` | Which model to run. |
 | `num_threads` | int 1–4 | `4` | sherpa-onnx CPU threads. Use 4 on a Pi 4; lower it if Home Assistant gets starved. |
-| `max_seconds` | int 5–120 | `30` | Longest accepted utterance. Anything longer returns an empty transcript instead of blocking the CPU. |
+| `max_seconds` | int 5–120 | `30` | Longest accepted utterance, counted in **audio** seconds. At 0.2x real time a 30 s cap is 150 s of wall time. When it is reached, what arrived is transcribed. |
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
 | `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. |
 | `vad_threshold` | float 0.1–0.95 | `0.5` | With `vad` on: how sure Silero must be that someone is speaking. Raise it for a noisy or hissy microphone. |
+| `slow_client` | bool | `false` | With `vad` on: compatibility for devices that upload far below real time. Each command is measured; a detected slow stream that goes 8 s without audio is ended. The audio that arrived is still transcribed. |
 | `voice_lock` | bool | `false` | Only transcribe your voice. See [Voice lock](#voice-lock). |
 | `voice_lock_samples` | int 1–20 | `3` | How many of your next commands are used to learn your voice. |
 | `voice_lock_threshold` | float 0.05–0.95 | `0.5` | Minimum similarity to your voice. Higher is stricter. |
@@ -65,10 +66,39 @@ With `vad: true` the add-on does it instead, with Silero VAD:
 - After `vad_silence_seconds` of silence it transcribes and returns the text right away. Like
   Home Assistant's own detection, a command lasts at least one second, so a short pause right
   after the first word does not cut it off.
-- If nobody starts speaking within 8 seconds, it returns an empty result.
+- If nobody starts speaking within 8 seconds of *audio*, it returns an empty result. Only audio
+  that has arrived is counted, so a slow upload can never cut speech that is still in flight.
 - A satellite's *Finished speaking detection* setting, if Home Assistant passes it on, overrides
   the silence length: *relaxed* = 1.25 s, *aggressive* = 0.25 s, *default* = your
   `vad_silence_seconds`.
+
+**What it cannot hear.** The endpointer only reports speech that Silero scores above
+`vad_threshold`. A whisper, a voice from across the room, or a muffled `mhm` can stay under it
+for the whole command: no `voice-started` is sent, and the audio-time no-speech deadline above
+ends the command with an empty result. That is a detection limit, not a timeout to tune around.
+Lowering `vad_threshold` makes it hear more, but also more of the room. The `level:` line in the
+log shows what the microphone actually delivered, so compare it with the threshold before
+changing anything. The `slow_client` timers do not help here: they bound *time*, and nothing in
+this add-on can tell that a stream contains speech that never crossed the threshold.
+
+`slow_client` (default `false`) is for devices that upload much slower than they record, and it
+needs `vad` on: the timers are driven by the endpointer knowing that speech has started, and
+without server-side VAD the option has no effect (the add-on logs a warning at startup).
+Turn it on only when the `stream:` line in the log shows well below `1.0x` real time for that
+device. With it on, every command is measured: only a stream whose audio arrives below
+`0.5x` real time switches into slow mode, so a normal device is left exactly as before. In
+slow mode a command ends 8 seconds after the client stops sending audio. The audio that
+arrived is still transcribed, so a stream cut short this way is not lost. Nothing is armed
+before that slow delivery has actually been measured, so a device that simply pauses before
+speaking is never cut short.
+
+The 8 seconds are a **delivery** timeout, not silence detection. It bounds the gap between
+audio chunks, not the gap between words: a slow but living client keeps resetting it, and a
+client that sends nothing for 8 seconds with speech in flight is treated as finished. It
+cannot tell a speaker who paused from a client that died, and it cannot make such a device
+faster. With `slow_client` off, such a client simply waits for the normal silence detection
+or the `max_seconds` cap. Note that `max_seconds` counts audio seconds: at `0.2x`, a 30 s
+cap is 150 s of wall time.
 
 The small Silero model (0.6 MB) is downloaded once into `/data/models`.
 
@@ -192,7 +222,7 @@ like, and the transcript:
 ```
 stream: 2.8s audio in 2.9s wall (0.97x real time), 43 chunks, longest gap 0.08s
 level: speech -24 dBFS, noise floor -58 dBFS, SNR 34 dB, clipped 0.0%, DC offset 0.001
-transcript (2.8s audio, decode 410 ms, RTF 0.15, pipeline language de): Licht an
+transcript (2.8s audio in 2.9s wall, 0.97x, decode 410 ms, RTF 0.15, pipeline language de): Licht an
 ```
 
 - **stream**: audio length, how long it took to arrive, the number of chunks and the
@@ -200,13 +230,19 @@ transcript (2.8s audio, decode 410 ms, RTF 0.15, pipeline language de): Licht an
 - **level**: loudness of the speech and of the room noise, their difference (SNR), the
   share of clipped samples and the DC offset. See
   [Diagnosing a device that works badly](#diagnosing-a-device-that-works-badly).
-- **audio**: length of the command after voice activity detection cut it.
+- **audio in … wall, …x**: length of the command after voice activity detection cut it,
+  how long it took the device to upload, and those two as a factor. `0.15x` means one
+  second of speech took about 6.7 s to arrive; a healthy device is near `1.0x`.
 - **decode**: time spent transcribing. **RTF** is decode time divided by audio length:
   0.15 means a 2.8 s command took 0.42 s.
 - **pipeline language**: the language set on the Assist pipeline. `parakeet-v3-int8`
   detects the spoken language itself, so `en` here does not mean German was heard as
   English. `canary-int8` uses this language, and the English-only models ignore it.
 - **voice**: with the voice lock on, the similarity score and how long the check took.
+
+`max_seconds` counts **audio** seconds, not wall time. A `max_seconds: 30` cap on a
+device uploading at `0.2x` is 150 s of wall time, which is why that cap now transcribes
+what arrived instead of returning nothing.
 
 ## Diagnosing a device that works badly
 
@@ -221,6 +257,7 @@ one warning per finding. The warning names the cause and what to try:
 | `DC offset 0.043` | A constant bias in the samples, typical of a faulty capture path. | Usually a hardware or driver bug on the satellite; nothing in this add-on can fix it. |
 | `2.4s gap between audio chunks` | The client stopped sending mid-command. | Wi-Fi coverage at that spot, or a device that went to sleep. Check the router before the add-on. |
 | `quiet speech (-47 dBFS)` | The voice is far below the noise the VAD reacts to. | Speak closer, or raise the microphone gain. |
+| `no audible speech (-200 dBFS)` | The recording holds no signal at all. | Nothing to transcribe: the client sent silence, or the microphone is muted. |
 
 ### Comparing two devices
 
@@ -245,9 +282,10 @@ files at the next start. Deleting them in the web page empties the folder immedi
   integration manually (host = HA host IP, port 10300).
 - **First command is slow, later ones fast**: expected once; the add-on decodes one second
   of silence at startup to warm the ONNX graph.
-- **Empty transcripts**: the utterance was over `max_seconds`, the audio width was not
-  16-bit PCM, or the decode failed (see the log). Empty audio always returns an empty
-  transcript, which Assist treats as "nothing heard".
+- **Empty transcripts**: the audio was empty, the audio width was not 16-bit PCM, the decode
+  failed (see the log), or the voice lock rejected the speaker. Hitting `max_seconds` no
+  longer gives an empty transcript: what arrived is decoded. Empty audio always returns an
+  empty transcript, which Assist treats as "nothing heard".
 - **Out of memory on a Pi with 1 GB**: use `variant: ctc-int8` and `num_threads: 2`.
   `parakeet-v3-int8` needs about 1 GB on its own; use a 4 GB Pi or `canary-int8`.
 - **Wrong language**: `tdt-*` and `ctc-*` are English-only. Use `parakeet-v3-int8` or

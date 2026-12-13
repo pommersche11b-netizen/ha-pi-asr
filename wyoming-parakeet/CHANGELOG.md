@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.1
+
+- New option `slow_client` (**off by default**): compatibility for devices that upload far
+  slower than real time. Each command is measured; only a stream arriving below `0.5x` real
+  time is treated as slow, and it is then ended 8 s after the client stops sending audio
+  (what arrived is transcribed). A normal device behaves exactly as before. It cannot make
+  such a device faster. No wall-clock deadline runs before slow delivery has been measured,
+  and "no speech" is still judged on audio that arrived, so a pause before speaking can
+  never be answered with an empty transcript.
+- `max_seconds` now transcribes the audio that arrived instead of returning an empty
+  transcript. The cap is enforced by truncating to `max_seconds` of whole frames, so a
+  single oversized chunk cannot grow the buffer or the streaming feed past it; what
+  arrived is decoded. The warning reads `audio reached max_seconds=…; transcribing what
+  arrived`. This applies with or without `slow_client`.
+- The transcript log line shows the arrival rate: `transcript (3.1s audio in 20.1s wall,
+  0.15x, decode 854 ms, RTF 0.28, pipeline language en): …`. The wall figure is frozen
+  before the decode, so decode latency does not skew it.
+- Silence is no longer reported as a noisy or quiet microphone (`0 dB` SNR by
+  construction), and the misleading "try a higher `vad_threshold`" hint for quiet speech
+  is gone. A recording with no audible speech logs one line saying so.
+
 ## 0.6.0
 
 - Every command now logs two diagnosis lines before the transcript: `stream:` (audio

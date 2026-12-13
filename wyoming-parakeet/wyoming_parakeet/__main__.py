@@ -56,7 +56,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--num-threads", type=int, default=4, help="sherpa-onnx CPU threads"
     )
     parser.add_argument(
-        "--max-seconds", type=float, default=30.0, help="longest accepted utterance"
+        "--max-seconds",
+        type=float,
+        default=30.0,
+        help=(
+            "longest accepted utterance in audio seconds; what arrived is "
+            "transcribed when the cap is reached"
+        ),
     )
     parser.add_argument(
         "--vad",
@@ -75,6 +81,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=SPEECH_THRESHOLD,
         help="how sure Silero must be that a window is speech, 0.05-0.95 (with --vad)",
+    )
+    parser.add_argument(
+        "--slow-client",
+        action="store_true",
+        help=(
+            "compatibility for devices that upload far below real time (needs "
+            "--vad): end a detected slow stream after 8 s without audio (what "
+            "arrived is still transcribed)"
+        ),
     )
     parser.add_argument(
         "--voice-lock",
@@ -159,6 +174,7 @@ async def serve(
     vad_pool: VadPool | None = None,
     voice_lock: VoiceLock | None = None,
     recorder: Recorder | None = None,
+    slow_client: bool = False,
 ) -> None:
     host, port = _split_uri(uri)
     lock = lock if lock is not None else asyncio.Lock()
@@ -172,6 +188,7 @@ async def serve(
         vad_pool=vad_pool,
         voice_lock=voice_lock,
         recorder=recorder,
+        slow_client=slow_client,
     )
     server = AsyncTcpServer(host=host, port=port)
     _LOGGER.info(
@@ -220,6 +237,14 @@ def main(argv: list[str] | None = None) -> int:
     if not 0 <= args.debug_recordings <= 500:
         _LOGGER.error("--debug-recordings must be between 0 and 500")
         return 2
+
+    if args.slow_client and not args.vad:
+        # The guard needs the endpointer's "speech has started" state; without
+        # VAD there is no stream to end and the option would be silently inert.
+        _LOGGER.warning(
+            "--slow-client has no effect without --vad; enable voice activity "
+            "detection to use it"
+        )
 
     if not 0 <= args.web_port <= 65535:
         _LOGGER.error("--web-port must be between 0 and 65535")
@@ -307,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
                 vad_pool=vad_pool,
                 voice_lock=voice_lock,
                 recorder=recorder,
+                slow_client=args.slow_client,
             )
         )
     except KeyboardInterrupt:

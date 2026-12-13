@@ -10,7 +10,10 @@ configuration:
     description: Threads used for transcription (4 on a Raspberry Pi 4).
   max_seconds:
     name: Maximum utterance length
-    description: Longer audio returns an empty transcript.
+    description: >-
+      Longest accepted utterance, counted in audio seconds. What arrived is transcribed
+      when the limit is reached; a device that uploads slowly can therefore take much
+      longer than this in real time.
   vad:
     name: Voice activity detection
     description: >-
@@ -26,6 +29,13 @@ configuration:
     description: >-
       How sure Silero must be that someone is speaking (0.1–0.95). Raise it (0.6–0.7) for
       noisy or hissy microphones that never seem to stop talking.
+  slow_client:
+    name: Slow client compatibility
+    description: >-
+      For devices that upload much slower than real time. Needs voice activity
+      detection. Each command is measured, and only when audio arrives well
+      below real time does a stream that stops sending for 8 s end (the audio
+      that arrived is transcribed). It cannot make such a device faster.
   voice_lock:
     name: Voice lock
     description: >-
