@@ -14,7 +14,8 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
 | `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. |
 | `vad_threshold` | float 0.1–0.95 | `0.5` | With `vad` on: how sure Silero must be that someone is speaking. Raise it for a noisy or hissy microphone. |
-| `slow_client` | bool | `false` | With `vad` on: compatibility for devices that upload far below real time. Each command is measured; a detected slow stream that goes 8 s without audio is ended. The audio that arrived is still transcribed. |
+| `slow_client` | bool | `false` | With `vad` on: enable fallback limits only for streams detected as slow. |
+| `slow_client_seconds` | int 1–120 | `3` | For a detected slow stream, transcribe after this many received audio seconds or this many wall seconds without a chunk. Longer commands may be cut short. |
 | `voice_lock` | bool | `false` | Only transcribe your voice. See [Voice lock](#voice-lock). |
 | `voice_lock_samples` | int 1–20 | `3` | How many of your next commands are used to learn your voice. |
 | `voice_lock_threshold` | float 0.05–0.95 | `0.5` | Minimum similarity to your voice. Higher is stricter. |
@@ -81,24 +82,15 @@ log shows what the microphone actually delivered, so compare it with the thresho
 changing anything. The `slow_client` timers do not help here: they bound *time*, and nothing in
 this add-on can tell that a stream contains speech that never crossed the threshold.
 
-`slow_client` (default `false`) is for devices that upload much slower than they record, and it
-needs `vad` on: the timers are driven by the endpointer knowing that speech has started, and
-without server-side VAD the option has no effect (the add-on logs a warning at startup).
-Turn it on only when the `stream:` line in the log shows well below `1.0x` real time for that
-device. With it on, every command is measured: only a stream whose audio arrives below
-`0.5x` real time switches into slow mode, so a normal device is left exactly as before. In
-slow mode a command ends 8 seconds after the client stops sending audio. The audio that
-arrived is still transcribed, so a stream cut short this way is not lost. Nothing is armed
-before that slow delivery has actually been measured, so a device that simply pauses before
-speaking is never cut short.
+`slow_client` (default `false`) requires `vad` and measures delivery per command. Once a
+stream is detected below `0.5x` real time, `slow_client_seconds` (default 3) sets both a
+limit on received audio seconds and a wall-clock gap between chunks. Either ends the command
+and transcribes what arrived. Detection takes time, so the audio limit can be exceeded before
+the stream is identified as slow; short streams might never be identified.
 
-The 8 seconds are a **delivery** timeout, not silence detection. It bounds the gap between
-audio chunks, not the gap between words: a slow but living client keeps resetting it, and a
-client that sends nothing for 8 seconds with speech in flight is treated as finished. It
-cannot tell a speaker who paused from a client that died, and it cannot make such a device
-faster. With `slow_client` off, such a client simply waits for the normal silence detection
-or the `max_seconds` cap. Note that `max_seconds` counts audio seconds: at `0.2x`, a 30 s
-cap is 150 s of wall time.
+These fallbacks are not silence detection and cannot speed up delivery. They can cut off a
+long command or one delayed by a network stall; increase the setting if that happens. The
+separate `max_seconds` safety cap still applies to every stream.
 
 The small Silero model (0.6 MB) is downloaded once into `/data/models`.
 

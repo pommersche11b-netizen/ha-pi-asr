@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2
+
+- `slow_client_seconds` defaults to 3 seconds and sets both the received-audio
+  limit and delivery gap for detected slow streams. A short limit can truncate speech.
+- Avoid starting a queued decode after its connection closes.
+
 ## 0.6.1
 
 - New option `slow_client` (**off by default**): compatibility for devices that upload far

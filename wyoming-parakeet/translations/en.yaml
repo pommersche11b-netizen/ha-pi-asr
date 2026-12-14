@@ -34,8 +34,12 @@ configuration:
     description: >-
       For devices that upload much slower than real time. Needs voice activity
       detection. Each command is measured, and only when audio arrives well
-      below real time does a stream that stops sending for 8 s end (the audio
-      that arrived is transcribed). It cannot make such a device faster.
+      below real time do the slow-client limits apply. It cannot make such a device faster.
+  slow_client_seconds:
+    name: Slow client timeout
+    description: >-
+      For detected slow streams, transcribe after this many seconds of received audio
+      or this long without a chunk. A short limit can cut off longer commands.
   voice_lock:
     name: Voice lock
     description: >-

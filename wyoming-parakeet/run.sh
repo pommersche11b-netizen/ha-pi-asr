@@ -27,6 +27,7 @@ VAD_SILENCE_SECONDS=$(opt vad_silence_seconds "0.7")
 VAD_THRESHOLD=$(opt vad_threshold "0.5")
 DEBUG_RECORDINGS=$(opt debug_recordings "0")
 SLOW_CLIENT=$(opt slow_client "false")
+SLOW_CLIENT_SECONDS=$(opt slow_client_seconds "3")
 
 VAD_ARGS=(--no-vad)
 if [ "${VAD}" = "true" ]; then
@@ -35,7 +36,7 @@ fi
 
 SLOW_ARGS=()
 if [ "${SLOW_CLIENT}" = "true" ]; then
-    SLOW_ARGS=(--slow-client)
+    SLOW_ARGS=(--slow-client --slow-client-seconds "${SLOW_CLIENT_SECONDS}")
 fi
 
 VOICE_LOCK=$(opt voice_lock "false")
