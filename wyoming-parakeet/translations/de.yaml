@@ -34,9 +34,14 @@ configuration:
     description: >-
       Für Geräte, die deutlich langsamer als Echtzeit hochladen. Setzt die
       Sprachaktivitätserkennung voraus. Jeder Befehl wird gemessen; nur wenn
-      Audio deutlich langsamer als Echtzeit ankommt, endet ein Stream, der 8 s
-      lang nichts mehr sendet (der bereits eingegangene Ton wird
-      transkribiert). Schneller werden solche Geräte dadurch nicht.
+      Audio deutlich langsamer als Echtzeit ankommt, gelten die Grenzwerte für
+      langsame Geräte. Schneller werden solche Geräte dadurch nicht.
+  slow_client_seconds:
+    name: Zeitlimit für langsame Geräte
+    description: >-
+      Bei erkannten langsamen Streams nach dieser Anzahl empfangener Audiosekunden
+      oder einer ebenso langen Sendepause transkribieren. Ein kurzes Limit kann
+      längere Befehle abschneiden.
   voice_lock:
     name: Stimmsperre
     description: >-

@@ -492,7 +492,7 @@ async def _feed_slow(
 
 def test_slow_delivery_constants() -> None:
     # Tests elsewhere patch the window down; keep the shipped values covered.
-    assert handler_module.SLOW_DELIVERY_SECONDS == 8.0
+    assert handler_module.SLOW_DELIVERY_SECONDS == 3.0
     assert handler_module.SLOW_FACTOR == 0.5
     assert handler_module.SLOW_DETECT_SECONDS == 1.5
 
@@ -504,6 +504,55 @@ async def test_slow_delivery_is_detected_from_the_arrival_rate(monkeypatch) -> N
     await _feed_slow(handler, clock)
     assert handler._slow is True
     assert handler._delivery is not None
+
+
+async def test_slow_audio_limit_transcribes_received_audio(monkeypatch) -> None:
+    clock = _slow_clock(monkeypatch)
+    fake = FakeTranscriber()
+    handler = _handler(fake, slow_client=True, slow_client_seconds=1.0)
+    await _start(handler)
+    await _feed_slow(handler, clock, chunks=16)
+    assert "transcript" in _drain(handler)
+    assert fake.calls
+
+
+async def test_slow_limit_truncates_oversized_chunk(monkeypatch) -> None:
+    clock = _slow_clock(monkeypatch)
+    fake = FakeTranscriber()
+    handler = _handler(fake, slow_client=True, slow_client_seconds=1.0)
+    await _start(handler)
+    await _feed_slow(handler, clock, chunks=8)
+    assert handler._slow
+    for _ in range(20):
+        clock.now += 0.4
+        await handler.handle_event(_chunk(True))
+        if fake.calls:
+            break
+    assert len(fake.calls) == 1
+    assert len(fake.calls[0][0]) == 16000
+    await handler.handle_event(_chunk(True))
+    await handler.handle_event(Event("audio-stop", {}))
+    assert len(fake.calls) == 1
+
+
+async def test_disabled_slow_client_ignores_limit(monkeypatch) -> None:
+    clock = _slow_clock(monkeypatch)
+    handler = _handler(slow_client=False, slow_client_seconds=1.0)
+    await _start(handler)
+    await _feed_slow(handler, clock, chunks=20)
+    assert not handler._slow
+    assert "transcript" not in _drain(handler)
+
+
+async def test_slow_audio_limit_does_not_apply_to_realtime(monkeypatch) -> None:
+    clock = _slow_clock(monkeypatch)
+    handler = _handler(slow_client=True, slow_client_seconds=1.0)
+    await _start(handler)
+    for _ in range(20):
+        clock.now += 0.064
+        await handler.handle_event(_chunk(True))
+    assert handler._slow is False
+    assert "transcript" not in _drain(handler)
 
 
 async def test_realtime_delivery_is_not_slow(monkeypatch) -> None:

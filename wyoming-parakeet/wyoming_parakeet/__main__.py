@@ -87,8 +87,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "compatibility for devices that upload far below real time (needs "
-            "--vad): end a detected slow stream after 8 s without audio (what "
-            "arrived is still transcribed)"
+            "--vad): transcribe a detected slow stream at the configured audio "
+            "duration or delivery gap"
+        ),
+    )
+    parser.add_argument(
+        "--slow-client-seconds",
+        type=float,
+        default=3.0,
+        help=(
+            "detected slow stream audio limit and delivery gap in seconds "
+            "(with --slow-client and --vad)"
         ),
     )
     parser.add_argument(
@@ -175,6 +184,7 @@ async def serve(
     voice_lock: VoiceLock | None = None,
     recorder: Recorder | None = None,
     slow_client: bool = False,
+    slow_client_seconds: float = 3.0,
 ) -> None:
     host, port = _split_uri(uri)
     lock = lock if lock is not None else asyncio.Lock()
@@ -189,6 +199,7 @@ async def serve(
         voice_lock=voice_lock,
         recorder=recorder,
         slow_client=slow_client,
+        slow_client_seconds=slow_client_seconds,
     )
     server = AsyncTcpServer(host=host, port=port)
     _LOGGER.info(
@@ -238,9 +249,11 @@ def main(argv: list[str] | None = None) -> int:
         _LOGGER.error("--debug-recordings must be between 0 and 500")
         return 2
 
+    if not 1 <= args.slow_client_seconds <= 120:
+        _LOGGER.error("--slow-client-seconds must be between 1 and 120")
+        return 2
+
     if args.slow_client and not args.vad:
-        # The guard needs the endpointer's "speech has started" state; without
-        # VAD there is no stream to end and the option would be silently inert.
         _LOGGER.warning(
             "--slow-client has no effect without --vad; enable voice activity "
             "detection to use it"
@@ -333,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
                 voice_lock=voice_lock,
                 recorder=recorder,
                 slow_client=args.slow_client,
+                slow_client_seconds=args.slow_client_seconds,
             )
         )
     except KeyboardInterrupt:

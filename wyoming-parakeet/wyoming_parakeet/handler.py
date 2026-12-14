@@ -50,7 +50,7 @@ SLOW_FACTOR = 0.5
 SLOW_DETECT_SECONDS = 1.5
 #: A detected slow stream that sends nothing for this long has finished or died.
 #: Far above the 0.25 s gaps in the slow-tablet log, so ongoing speech survives.
-SLOW_DELIVERY_SECONDS = 8.0
+SLOW_DELIVERY_SECONDS = 3.0
 
 _SLOW_LOGGED = False
 
@@ -119,6 +119,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         voice_lock: VoiceLock | None = None,
         recorder: Recorder | None = None,
         slow_client: bool = False,
+        slow_client_seconds: float | None = None,
     ) -> None:
         super().__init__(reader, writer)
         self._transcriber = transcriber
@@ -167,6 +168,14 @@ class ParakeetAsrHandler(AsyncEventHandler):
         # The gap guard is opt-in: it ends a command for clients that stream far
         # below real time, and must not change it for everyone else.
         self._slow_client = slow_client
+        self._slow_client_seconds = (
+            slow_client_seconds if slow_client_seconds is not None else 3.0
+        )
+        self._slow_gap_seconds = (
+            slow_client_seconds
+            if slow_client_seconds is not None
+            else SLOW_DELIVERY_SECONDS
+        )
         self._slow = False  # this stream's audio has been seen to arrive slowly
         # One lock per connection.  handle_event holds it for a whole event, and
         # every timer callback takes it before touching state: a timer that fires
@@ -183,12 +192,11 @@ class ParakeetAsrHandler(AsyncEventHandler):
 
     async def handle_event(self, event: Event) -> bool:
         async with self._conn_lock:
-            keep_going = await self._handle_event(event)
-        # A disconnect that landed while this event ran cannot wait for the
-        # connection lock; whoever held it last hands the detector back here.
-        if self._closed:
-            self._release_vad()
-        return keep_going
+            try:
+                return await self._handle_event(event)
+            finally:
+                if self._closed and not self._workers:
+                    self._release_vad()
 
     async def _handle_event(self, event: Event) -> bool:
         if self._closed:
@@ -253,6 +261,13 @@ class ParakeetAsrHandler(AsyncEventHandler):
             incoming = chunk.audio
             frame_bytes = self._rate * self._width * self._channels
             limit = self._max_bytes()
+            if self._slow:
+                slow_limit = (
+                    int(self._slow_client_seconds * self._rate)
+                    * self._width
+                    * self._channels
+                )
+                limit = min(limit, slow_limit)
             # Keep every byte that still fits.  The limit is a whole number of
             # frames, so a full buffer always ends on a sample boundary even when
             # the client's chunks do not (a 1001-byte chunk leaves half a frame).
@@ -281,6 +296,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
                     # Same (capped) audio as the buffer: the streaming decode must
                     # see exactly what the endpointer and the batch decode see.
                     await self._feed_stream(audio)
+                if self._closed:
+                    return True
                 if self._endpointer is not None:
                     # The capped audio is still part of the command, so the
                     # detector has to score it before the stream ends.  Any
@@ -288,6 +305,15 @@ class ParakeetAsrHandler(AsyncEventHandler):
                     # idempotent, so this cannot produce a second transcript.
                     await self._run_vad(audio)
 
+            if self._closed or self._answered:
+                return True
+            if capped and self._slow and limit < self._max_bytes():
+                _LOGGER.info(
+                    "slow client reached %.1f audio seconds; transcribing",
+                    self._slow_client_seconds,
+                )
+                await self._answer_locked(None)
+                return True
             if capped:
                 _LOGGER.warning(
                     "audio reached max_seconds=%s (%.2fs kept); %s",
@@ -306,6 +332,17 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 return True
 
             self._observe_delivery()
+            if (
+                self._slow
+                and frame_bytes > 0
+                and len(self._pcm) / frame_bytes >= self._slow_client_seconds
+            ):
+                _LOGGER.info(
+                    "slow client reached %.1f audio seconds; transcribing",
+                    self._slow_client_seconds,
+                )
+                await self._answer_locked(None)
+                return True
             self._arm_delivery_guard()
             return True
 
@@ -362,6 +399,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
 
     async def _locked_thread(self, call, *args):
         async with self._lock:
+            if self._closed:
+                raise asyncio.CancelledError
             return await asyncio.to_thread(call, *args)
 
     def _worker_done(self, task: asyncio.Task) -> None:
@@ -427,6 +466,9 @@ class ParakeetAsrHandler(AsyncEventHandler):
             # Whatever happens to the write, the detector must go back to the
             # pool: a closed socket must not also leak one endpointer per command.
             self._release_vad()
+        if self._closed:
+            self._reset()
+            return
         self._silence_seconds = None  # a bare audio-start next uses the default
         language = resolve_language(self._variant, self._requested_language)
         if text is None:
@@ -492,7 +534,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             "without audio now ends the stream",
             factor,
             wall,
-            SLOW_DELIVERY_SECONDS,
+            self._slow_gap_seconds,
         )
 
     def _arm_delivery_guard(self) -> None:
@@ -503,13 +545,13 @@ class ParakeetAsrHandler(AsyncEventHandler):
         sending never delivers it.  This bounds the gap between chunks, not
         silence: a slow chunk is still a sign of life.  Opt-in: off by default.
         """
-        if not self._slow or self._answered or self._endpointer is None:
+        if self._closed or not self._slow or self._answered or self._endpointer is None:
             return
         self._cancel_delivery()
         self._guard_seq += 1
         seq = self._guard_seq
         self._delivery = asyncio.get_running_loop().call_later(
-            SLOW_DELIVERY_SECONDS, self._delivery_fired, self._stream_id, seq
+            self._slow_gap_seconds, self._delivery_fired, self._stream_id, seq
         )
 
     def _cancel_delivery(self) -> None:
@@ -533,7 +575,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return
         _LOGGER.info(
             "no audio for %.1f s from a slow client; ending the stream",
-            SLOW_DELIVERY_SECONDS,
+            self._slow_gap_seconds,
         )
         # End of stream, not an acoustic end of speech: the audio that arrived
         # is still transcribed, and only a matching voice-stopped closes an
