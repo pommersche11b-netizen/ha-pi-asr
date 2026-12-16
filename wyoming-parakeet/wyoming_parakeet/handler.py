@@ -48,24 +48,9 @@ SLOW_FACTOR = 0.5
 #: Judge the arrival rate only after this much wall time, so Home Assistant's
 #: short pre-roll burst cannot look like a slow client.
 SLOW_DETECT_SECONDS = 1.5
-#: A detected slow stream that sends nothing for this long has finished or died.
-#: Far above the 0.25 s gaps in the slow-tablet log, so ongoing speech survives.
-SLOW_DELIVERY_SECONDS = 3.0
-
-_SLOW_LOGGED = False
-
-
-def _log_slow_window() -> None:
-    """Say once per process what slow-client mode does and at which rate."""
-    global _SLOW_LOGGED
-    if not _SLOW_LOGGED:
-        _SLOW_LOGGED = True
-        _LOGGER.debug(
-            "slow client mode: streams below %.1fx real time are ended after "
-            "%.1f s without audio",
-            SLOW_FACTOR,
-            SLOW_DELIVERY_SECONDS,
-        )
+#: Default for a detected slow stream: it ends after this many seconds of received
+#: audio, or after this many wall seconds without a chunk.  One value for both.
+SLOW_CLIENT_SECONDS = 3.0
 
 
 def build_info(
@@ -154,11 +139,13 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._start_ms: int | None = None  # audio-start timestamp, as a fallback
         self._delivery: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task[None]] = set()  # keeps guard tasks alive
-        # Worker-thread calls (decode, streaming feed) that currently own _lock.
-        # A worker thread cannot be interrupted, so these tasks are never
-        # cancelled: each keeps the lock until its thread returns, even when the
-        # coroutine that awaited it has been cancelled by a disconnect.
+        # Worker-thread calls (decode, streaming feed), queued or running.  A
+        # worker thread cannot be interrupted, so a running one is never
+        # cancelled: it keeps _lock until its thread returns, even when the
+        # coroutine that awaited it was cancelled.  A queued one is cancelled
+        # by disconnect().
         self._workers: set[asyncio.Task] = set()
+        self._running: set[asyncio.Task] = set()  # workers inside their thread
         # Bumped by every _reset, so a timer that fired for an old stream cannot
         # answer the stream that replaced it.
         self._stream_id = 0
@@ -168,13 +155,10 @@ class ParakeetAsrHandler(AsyncEventHandler):
         # The gap guard is opt-in: it ends a command for clients that stream far
         # below real time, and must not change it for everyone else.
         self._slow_client = slow_client
-        self._slow_client_seconds = (
-            slow_client_seconds if slow_client_seconds is not None else 3.0
-        )
-        self._slow_gap_seconds = (
+        self._slow_seconds = (
             slow_client_seconds
             if slow_client_seconds is not None
-            else SLOW_DELIVERY_SECONDS
+            else SLOW_CLIENT_SECONDS
         )
         self._slow = False  # this stream's audio has been seen to arrive slowly
         # One lock per connection.  handle_event holds it for a whole event, and
@@ -184,7 +168,13 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._conn_lock = asyncio.Lock()
         self._closed = False
         if vad_pool is not None and slow_client:
-            _log_slow_window()
+            _LOGGER.debug(
+                "slow client mode: streams below %.1fx real time end after "
+                "%.1f s of audio or %.1f s without a chunk",
+                SLOW_FACTOR,
+                self._slow_seconds,
+                self._slow_seconds,
+            )
 
     # ------------------------------------------------------------------
     # Event handling
@@ -263,9 +253,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             limit = self._max_bytes()
             if self._slow:
                 slow_limit = (
-                    int(self._slow_client_seconds * self._rate)
-                    * self._width
-                    * self._channels
+                    int(self._slow_seconds * self._rate) * self._width * self._channels
                 )
                 limit = min(limit, slow_limit)
             # Keep every byte that still fits.  The limit is a whole number of
@@ -310,7 +298,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             if capped and self._slow and limit < self._max_bytes():
                 _LOGGER.info(
                     "slow client reached %.1f audio seconds; transcribing",
-                    self._slow_client_seconds,
+                    self._slow_seconds,
                 )
                 await self._answer_locked(None)
                 return True
@@ -335,11 +323,11 @@ class ParakeetAsrHandler(AsyncEventHandler):
             if (
                 self._slow
                 and frame_bytes > 0
-                and len(self._pcm) / frame_bytes >= self._slow_client_seconds
+                and len(self._pcm) / frame_bytes >= self._slow_seconds
             ):
                 _LOGGER.info(
                     "slow client reached %.1f audio seconds; transcribing",
-                    self._slow_client_seconds,
+                    self._slow_seconds,
                 )
                 await self._answer_locked(None)
                 return True
@@ -368,12 +356,14 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._cancel_timers()
         for task in list(self._tasks):
             task.cancel()
-        # A worker thread cannot be interrupted.  Its task already handed the
-        # detector back before it started, and _closed stops every write it
-        # would make afterwards, so teardown neither waits for it nor cancels
-        # it: cancelling would release _lock while the thread is still decoding
-        # and let the next connection decode on top of it.
-        if not self._workers:
+        # A worker thread cannot be interrupted, and cancelling it would release
+        # _lock while the thread is still decoding, so a running worker is left
+        # alone (_closed stops every write it would make afterwards).  A worker
+        # that is only queued on the lock has no thread yet and is cancelled.
+        queued = self._workers - self._running
+        for task in queued:
+            task.cancel()
+        if not self._workers - queued:
             async with self._conn_lock:
                 self._release_vad()
 
@@ -390,7 +380,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
         The lock is owned by a task of ours rather than by the calling coroutine:
         asyncio cannot interrupt a worker thread, so a cancellation at the await
         must not release the lock while the thread is still inside the
-        recognizer.  The task is shielded here and never cancelled.
+        recognizer.  The task is shielded here; only disconnect() cancels it,
+        and only while it is still queued on the lock.
         """
         task = asyncio.ensure_future(self._locked_thread(call, *args))
         self._workers.add(task)
@@ -401,7 +392,12 @@ class ParakeetAsrHandler(AsyncEventHandler):
         async with self._lock:
             if self._closed:
                 raise asyncio.CancelledError
-            return await asyncio.to_thread(call, *args)
+            task = asyncio.current_task()
+            self._running.add(task)
+            try:
+                return await asyncio.to_thread(call, *args)
+            finally:
+                self._running.discard(task)
 
     def _worker_done(self, task: asyncio.Task) -> None:
         self._workers.discard(task)
@@ -489,9 +485,21 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 self._width,
             )
             return
-        self._endpointer = await asyncio.to_thread(
-            self._vad_pool.acquire, self._silence_seconds
+        task = asyncio.ensure_future(
+            asyncio.to_thread(self._vad_pool.acquire, self._silence_seconds)
         )
+        try:
+            self._endpointer = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # The thread cannot be stopped; hand its detector back when it ends.
+            task.add_done_callback(self._discard_acquired)
+            raise
+
+    def _discard_acquired(self, task: asyncio.Future) -> None:
+        if task.cancelled() or task.exception() is not None:
+            return
+        if self._vad_pool is not None:
+            self._vad_pool.release(task.result())
 
     def _release_vad(self) -> None:
         if self._endpointer is not None and self._vad_pool is not None:
@@ -530,12 +538,17 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return
         self._slow = True
         _LOGGER.info(
-            "slow audio delivery: %.2fx real time over %.1f s; a %.1f s gap "
-            "without audio now ends the stream",
+            "slow audio delivery: %.2fx real time over %.1f s; the stream now "
+            "ends after %.1f s of audio or a %.1f s gap without audio",
             factor,
             wall,
-            self._slow_gap_seconds,
+            self._slow_seconds,
+            self._slow_seconds,
         )
+
+    def _gap_seconds(self) -> float:
+        """Wall seconds without a chunk that end a detected-slow stream."""
+        return self._slow_seconds
 
     def _arm_delivery_guard(self) -> None:
         """(Re)start the wall-clock gap bound for a detected-slow stream.
@@ -551,7 +564,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._guard_seq += 1
         seq = self._guard_seq
         self._delivery = asyncio.get_running_loop().call_later(
-            self._slow_gap_seconds, self._delivery_fired, self._stream_id, seq
+            self._gap_seconds(), self._delivery_fired, self._stream_id, seq
         )
 
     def _cancel_delivery(self) -> None:
@@ -575,7 +588,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return
         _LOGGER.info(
             "no audio for %.1f s from a slow client; ending the stream",
-            self._slow_gap_seconds,
+            self._gap_seconds(),
         )
         # End of stream, not an acoustic end of speech: the audio that arrived
         # is still transcribed, and only a matching voice-stopped closes an

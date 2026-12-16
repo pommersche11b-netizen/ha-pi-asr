@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.3
+
+- A VAD detector acquired while a connection is cancelled is returned to the pool.
+- A decode that is only queued behind another connection is cancelled on disconnect,
+  releasing its audio and detector at once; a decode already running is left alone.
+- One `slow_client_seconds` value now drives both slow-stream limits internally, and
+  the logs and startup line report the configured value.
+- Documented: audio that arrives before a stream is detected as slow counts towards the
+  limit, so a transcript can exceed `slow_client_seconds`.
+
 ## 0.6.2
 
 - `slow_client_seconds` defaults to 3 seconds and sets both the received-audio
