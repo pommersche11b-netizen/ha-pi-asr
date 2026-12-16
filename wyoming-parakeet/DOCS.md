@@ -69,6 +69,8 @@ With `vad: true` the add-on does it instead, with Silero VAD:
   after the first word does not cut it off.
 - If nobody starts speaking within 8 seconds of *audio*, it returns an empty result. Only audio
   that has arrived is counted, so a slow upload can never cut speech that is still in flight.
+  (With `slow_client` on, a stream detected as slow is transcribed earlier if `slow_client_seconds`
+  is below 8.)
 - A satellite's *Finished speaking detection* setting, if Home Assistant passes it on, overrides
   the silence length: *relaxed* = 1.25 s, *aggressive* = 0.25 s, *default* = your
   `vad_silence_seconds`.
@@ -79,8 +81,10 @@ for the whole command: no `voice-started` is sent, and the audio-time no-speech 
 ends the command with an empty result. That is a detection limit, not a timeout to tune around.
 Lowering `vad_threshold` makes it hear more, but also more of the room. The `level:` line in the
 log shows what the microphone actually delivered, so compare it with the threshold before
-changing anything. The `slow_client` timers do not help here: they bound *time*, and nothing in
-this add-on can tell that a stream contains speech that never crossed the threshold.
+changing anything. Nothing in this add-on can tell that a stream contains speech that never
+crossed the threshold; with `slow_client` on, a detected slow stream is still transcribed once
+`slow_client_seconds` is reached (if that comes before the 8 second no-speech deadline),
+whether or not speech was heard.
 
 `slow_client` (default `false`) requires `vad` and measures delivery per command. Once a
 stream is detected below `0.5x` real time, `slow_client_seconds` (default 3) sets both a

@@ -1,7 +1,7 @@
 name: "Wyoming Parakeet ASR"
 slug: wyoming_parakeet
 description: "NVIDIA Parakeet / Canary speech-to-text (English or multilingual) via the Wyoming protocol."
-version: "0.6.2"
+version: "0.6.3"
 arch:
   - aarch64
   - amd64

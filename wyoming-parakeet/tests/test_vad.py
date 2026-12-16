@@ -472,6 +472,11 @@ class FakeClock:
         return self.now
 
 
+def _gap(monkeypatch, seconds: float) -> None:
+    """Shorten only the wall-clock gap so a timer fires in milliseconds."""
+    monkeypatch.setattr(ParakeetAsrHandler, "_gap_seconds", lambda self: seconds)
+
+
 def _slow_clock(monkeypatch) -> FakeClock:
     """Give the handler's ArrivalStats a clock the test controls."""
     clock = FakeClock()
@@ -492,7 +497,7 @@ async def _feed_slow(
 
 def test_slow_delivery_constants() -> None:
     # Tests elsewhere patch the window down; keep the shipped values covered.
-    assert handler_module.SLOW_DELIVERY_SECONDS == 3.0
+    assert handler_module.SLOW_CLIENT_SECONDS == 3.0
     assert handler_module.SLOW_FACTOR == 0.5
     assert handler_module.SLOW_DETECT_SECONDS == 1.5
 
@@ -579,8 +584,8 @@ async def test_detection_waits_for_enough_wall_time(monkeypatch) -> None:
 
 
 async def test_slow_stream_that_stops_sending_is_ended(monkeypatch) -> None:
-    # Test-only override so the guard fires in ~50 ms instead of 8 s.
-    monkeypatch.setattr(handler_module, "SLOW_DELIVERY_SECONDS", 0.05)
+    # Test-only override so the guard fires in ~50 ms instead of 3 s.
+    _gap(monkeypatch, 0.05)
     clock = _slow_clock(monkeypatch)
     fake = FakeTranscriber()
     handler = _handler(fake, slow_client=True)
@@ -601,7 +606,7 @@ async def test_slow_stream_that_stops_sending_is_ended(monkeypatch) -> None:
 async def test_delayed_chunk_during_speech_does_not_end_the_stream(monkeypatch) -> None:
     # A slow chunk is a sign of life: one late chunk, inside the gap bound,
     # must not be mistaken for silence and cut the utterance.
-    monkeypatch.setattr(handler_module, "SLOW_DELIVERY_SECONDS", 1.0)
+    _gap(monkeypatch, 1.0)
     clock = _slow_clock(monkeypatch)
     fake = FakeTranscriber()
     handler = _handler(fake, slow_client=True)
@@ -699,7 +704,7 @@ async def test_no_speech_still_times_out_in_audio_time(monkeypatch) -> None:
 
 
 async def test_finished_stream_leaves_no_timer_behind(monkeypatch) -> None:
-    monkeypatch.setattr(handler_module, "SLOW_DELIVERY_SECONDS", 0.05)
+    _gap(monkeypatch, 0.05)
     clock = _slow_clock(monkeypatch)
     fake = FakeTranscriber()
     handler = _handler(fake, slow_client=True)
@@ -717,7 +722,7 @@ async def test_finished_stream_leaves_no_timer_behind(monkeypatch) -> None:
 
 
 async def test_disconnect_cancels_the_guard(monkeypatch) -> None:
-    monkeypatch.setattr(handler_module, "SLOW_DELIVERY_SECONDS", 0.05)
+    _gap(monkeypatch, 0.05)
     clock = _slow_clock(monkeypatch)
     handler = _handler(slow_client=True)
     await _start(handler)
@@ -734,7 +739,7 @@ async def test_disconnect_cancels_the_guard(monkeypatch) -> None:
 async def test_connection_reuse_after_a_timed_out_answer(monkeypatch) -> None:
     # After the guard answers, the same connection must serve the next command:
     # no leftover answered flag, timer, PCM or endpointer may survive.
-    monkeypatch.setattr(handler_module, "SLOW_DELIVERY_SECONDS", 0.02)
+    _gap(monkeypatch, 0.02)
     clock = _slow_clock(monkeypatch)
     fake = FakeTranscriber()
     pool = FakePool()
@@ -796,7 +801,7 @@ async def test_chunk_cancels_the_gap_timer_before_any_await(monkeypatch) -> None
     # The guard must be dead the moment a chunk is accepted: the streaming decode
     # below suspends for as long as the test likes, and the timer must not fire
     # into that window and answer audio that has already arrived.
-    monkeypatch.setattr(handler_module, "SLOW_DELIVERY_SECONDS", 0.02)
+    _gap(monkeypatch, 0.02)
     clock = _slow_clock(monkeypatch)
     fake = BlockingStreaming()
     handler = _handler(fake, slow_client=True)
@@ -922,7 +927,7 @@ async def test_disconnect_during_a_timer_decode_keeps_the_shared_lock(
     # shared decode lock must stay held until that thread returns: releasing it
     # at the cancellation would let the next connection decode concurrently on
     # the same recognizer.
-    monkeypatch.setattr(handler_module, "SLOW_DELIVERY_SECONDS", 0.02)
+    _gap(monkeypatch, 0.02)
     clock = _slow_clock(monkeypatch)
     fake = BlockingTranscriber()
     lock = asyncio.Lock()
@@ -991,7 +996,7 @@ async def test_disconnect_while_a_timer_write_is_suspended(caplog, monkeypatch) 
     # The guard fires and starts writing voice-stopped; the connection then
     # closes.  The write must not complete after the socket is gone, and the
     # cancelled task must not be reported as an error.
-    monkeypatch.setattr(handler_module, "SLOW_DELIVERY_SECONDS", 0.02)
+    _gap(monkeypatch, 0.02)
     clock = _slow_clock(monkeypatch)
     handler = SlowWriter(
         object(), object(), FakeTranscriber(), vad_pool=FakePool(), slow_client=True
@@ -1019,7 +1024,7 @@ async def test_slow_client_off_leaves_the_stream_alone(monkeypatch) -> None:
     # Default: no wall-clock timer is armed, even for a throttled stream.
     # Patch the window down so a wrongly armed timer would fire inside the
     # bounded wait below.
-    monkeypatch.setattr(handler_module, "SLOW_DELIVERY_SECONDS", 0.05)
+    _gap(monkeypatch, 0.05)
     clock = _slow_clock(monkeypatch)
     fake = FakeTranscriber()
     handler = _handler(fake, no_speech_seconds=0.05)  # slow_client defaults off
@@ -1136,3 +1141,118 @@ def test_parser_vad_flags(flag: list[str]) -> None:
     )
     assert args.vad is (flag == ["--vad"])
     assert args.vad_silence_seconds == 1.5
+
+
+async def test_configured_value_drives_the_gap_timer(monkeypatch) -> None:
+    # No patching: 0.6 s of configured limit is both the audio cap (0.51 s of
+    # audio arrives, so it is not reached) and the real wall-clock gap.
+    clock = _slow_clock(monkeypatch)
+    fake = FakeTranscriber()
+    handler = _handler(fake, slow_client=True, slow_client_seconds=0.6)
+    await _start(handler)
+    await _feed_slow(handler, clock)
+    assert handler._slow is True
+    assert "transcript" not in _drain(handler)
+    async with asyncio.timeout(1.5):
+        while not fake.calls:
+            await asyncio.sleep(0.02)
+    assert len(fake.calls) == 1
+
+
+async def test_max_seconds_wins_below_the_slow_limit(monkeypatch) -> None:
+    # 10 chunks (0.64 s) is past slow detection (4 chunks) but far below 3 s.
+    clock = _slow_clock(monkeypatch)
+    fake = FakeTranscriber()
+    handler = _handler(
+        fake, slow_client=True, slow_client_seconds=3.0, max_seconds=0.64
+    )
+    await _start(handler)
+    await _feed_slow(handler, clock, chunks=5)
+    assert handler._slow is True
+    await _feed_slow(handler, clock, chunks=7)
+    assert len(fake.calls) == 1
+    assert len(fake.calls[0][0]) == 10240
+    assert [e.type for e in handler.sent].count("transcript") == 1
+
+
+class BlockingAcquirePool(FakePool):
+    def __init__(self) -> None:
+        super().__init__()
+        import threading
+
+        self.entered = threading.Event()
+        self.proceed = threading.Event()
+
+    def acquire(self, silence_seconds=None):
+        self.entered.set()
+        self.proceed.wait(timeout=10)
+        return super().acquire(silence_seconds)
+
+
+async def test_cancelled_vad_acquire_returns_the_detector() -> None:
+    pool = BlockingAcquirePool()
+    handler = _handler(vad_pool=pool)
+    await handler.handle_event(Event("transcribe", {"language": "de"}))
+    start = asyncio.ensure_future(
+        handler.handle_event(AudioStart(rate=16000, width=2, channels=1).event())
+    )
+    await _wait_in_thread(pool.entered)
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    pool.proceed.set()
+    async with asyncio.timeout(3):
+        while pool.released < 1:
+            await asyncio.sleep(0.01)
+    assert pool.released == 1
+
+
+async def test_queued_decode_is_cancelled_on_disconnect() -> None:
+    lock = asyncio.Lock()
+    fake = FakeTranscriber()
+    handler = _handler(fake, lock=lock)
+    await _start(handler)
+    await handler.handle_event(_chunk(True))
+    async with lock:  # another connection is decoding
+        stop = asyncio.ensure_future(handler.handle_event(Event("audio-stop", {})))
+        async with asyncio.timeout(2):
+            while not (handler._workers and lock._waiters):
+                await asyncio.sleep(0)
+        assert not handler._running
+        await handler.disconnect()
+        await asyncio.wait({stop}, timeout=2)
+    assert stop.done()
+    assert fake.calls == []
+    assert not handler._workers
+    assert "transcript" not in [e.type for e in handler.sent]
+
+
+async def test_queued_streaming_feed_releases_detector_on_disconnect() -> None:
+    lock = asyncio.Lock()
+    pool = FakePool()
+    fake = BlockingStreaming()
+    handler = _handler(fake, lock=lock, vad_pool=pool)
+    await _start(handler)
+    async with lock:
+        feed = asyncio.ensure_future(handler.handle_event(_chunk(True)))
+        async with asyncio.timeout(2):
+            while not (handler._workers and lock._waiters):
+                await asyncio.sleep(0)
+        assert pool.released == 0
+        await handler.disconnect()
+        await asyncio.wait({feed}, timeout=2)
+    assert pool.released == 1
+    assert not handler._workers
+    assert fake.fed == []
+
+
+def test_slow_client_seconds_cli() -> None:
+    from wyoming_parakeet.__main__ import build_parser, main
+
+    assert build_parser().parse_args(["--model-dir", "/m"]).slow_client_seconds == 3.0
+    args = build_parser().parse_args(
+        ["--model-dir", "/m", "--slow-client-seconds", "5"]
+    )
+    assert args.slow_client_seconds == 5.0
+    for bad in ("0", "121", "nan", "-1"):
+        assert main(["--model-dir", "/m", "--slow-client-seconds", bad]) == 2
