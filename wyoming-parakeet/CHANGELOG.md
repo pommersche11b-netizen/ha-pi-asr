@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.0
+
+- New variant `cohere-nano-int8`: Cohere Transcribe 2.0 Nano (8-bit),
+  14 languages, using the Assist pipeline's language (needs sherpa-onnx 2.0.4). Weights
+  come from Hugging Face, pinned to a commit and verified per file by SHA-256. No
+  timestamps; audio is decoded in 30 s pieces. `tdt-int8` remains the Pi 4 default.
+- The Wyoming program attribution now reads "k2-fsa sherpa-onnx" (the model's own vendor
+  is listed per model).
+- Model install check for file-set variants now requires every file at its exact size, so an
+  incomplete directory is downloaded again; stale `.files-*`, `.extract-*` and `.download-*`
+  leftovers from an interrupted download are removed before a new one starts.
+- Added `LICENSE` (MIT) and `THIRD_PARTY_NOTICES.md`, which links the licence and notice
+  file of every model, runtime library and optional model; the Cohere `LICENSE` and
+  `NOTICE.md` are downloaded next to the model.
+- Model files that are not a single archive are now supported by the downloader; they are
+  staged and only installed once every file has verified.
+
 ## 0.6.3
 
 - A VAD detector acquired while a connection is cancelled is returned to the pool.

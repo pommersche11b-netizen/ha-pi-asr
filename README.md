@@ -1,6 +1,6 @@
 # Wyoming Parakeet ASR
 
-Local speech-to-text for Home Assistant: NVIDIA **Parakeet** and **Canary** models running on CPU
+Local speech-to-text for Home Assistant: NVIDIA **Parakeet** and **Canary** and Cohere **Transcribe** models running on CPU
 via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), exposed as a **Wyoming**
 protocol service on port 10300. A drop-in sibling of `moonshine-onnx`: both appear in
 *Settings → Devices & services → Wyoming Protocol*, and you pick one per Assist pipeline.
@@ -15,7 +15,7 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere a manylinux wheel 
 - Default: Parakeet TDT-CTC 110M, English, punctuation and capitalisation.
 - Multilingual options: Parakeet TDT 0.6B v3 (25 European languages, detects the language
   itself) and Canary 180M Flash (English, German, Spanish, French; uses the pipeline's
-  language).
+  language) and Cohere Transcribe 2.0 Nano (14 languages; uses the pipeline's language).
 - Downloads and SHA-256-verifies its model on first start, then never touches the network.
 - Voice activity detection (Silero VAD, on by default, switchable) inside the service: sends Wyoming
   `voice-started` / `voice-stopped` and answers as soon as you stop talking, with a
@@ -43,6 +43,7 @@ Spanish and French test clips all transcribed correctly:
 |---|---|---|---|---|
 | `parakeet-v3-int8` | 25 European | 487 MB | ~920 MB | ~1.6x slower |
 | `canary-int8` | en, de, es, fr | 154 MB | ~430 MB | ~2.6x slower |
+| `cohere-nano-int8` | 14 languages | 518 MB | ~600 MB | ~4x slower; uses the pipeline language |
 | `nemotron-int8` | en, streaming | 464 MB | ~950 MB | ~17x compute; not for a Pi 4 |
 
 Targets on a Pi 4: RSS < 500 MB, cold start < 15 s, RTF ≤ 0.35. Run `scripts/bench.py`
@@ -52,12 +53,12 @@ on the Pi to get the real numbers.
 
 1. *Settings → Add-ons → Add-on store → ⋮ → Repositories* → add `https://github.com/pommersche11b-netizen/ha-pi-asr`.
 2. Install **Wyoming Parakeet ASR**, pick `variant` (`tdt-int8` for English,
-   `parakeet-v3-int8` or `canary-int8` for other languages), start it.
+   `parakeet-v3-int8`, `canary-int8` or `cohere-nano-int8` for other languages), start it.
 3. It should be auto-discovered as a Wyoming service. Otherwise *Settings → Devices &
    services → Add integration → Wyoming Protocol*, host = your HA host, port `10300`.
 4. In an Assist pipeline, choose `parakeet-onnx` as the speech-to-text engine.
 
-First start downloads the model (~108 MB for `tdt-int8`, up to 487 MB for `parakeet-v3-int8`) into `/data/models` (one to three minutes on a
+First start downloads the model (~108 MB for `tdt-int8`, up to 518 MB for `cohere-nano-int8`) into `/data/models` (one to three minutes on a
 Pi's uplink); afterwards it starts from disk in a few seconds.
 
 ## Standalone (Docker, not HAOS)
@@ -129,10 +130,13 @@ A deliberate exception needs an entry in `.audio-allowlist` with a `# reason`.
 
 ## Licence and attribution
 
-Code here: MIT. Models: NVIDIA Parakeet TDT-CTC 110M
+Code here: MIT ([`LICENSE`](LICENSE)). Every model, library, licence and notice file is linked in
+[`wyoming-parakeet/THIRD_PARTY_NOTICES.md`](wyoming-parakeet/THIRD_PARTY_NOTICES.md). Models: NVIDIA Parakeet TDT-CTC 110M
 ([card](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m)), Parakeet TDT 0.6B v3
 ([card](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)), Canary 180M Flash
 ([card](https://huggingface.co/nvidia/canary-180m-flash)), all CC-BY-4.0; Nemotron Speech
 Streaming 0.6B ([card](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)),
-NVIDIA Open Model License. Runtime: k2-fsa
+NVIDIA Open Model License; Cohere Transcribe 2.0 Nano
+([card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)), Apache-2.0, in the
+sherpa-onnx conversions by [Sporer](https://huggingface.co/Sporer). Runtime: k2-fsa
 sherpa-onnx (Apache-2.0).

@@ -190,6 +190,7 @@ def test_variant_table_matches_spec() -> None:
         "parakeet-v3-int8",
         "canary-int8",
         "nemotron-int8",
+        "cohere-nano-int8",
     }
     assert models.VARIANTS["nemotron-int8"].kind == "streaming"
     assert models.VARIANTS["nemotron-int8"].sha256.startswith("78e2b79f")
@@ -253,3 +254,220 @@ def test_canary_switches_language_only_when_it_changes() -> None:
 
     assert fake.applied == ["de", "en"]
     assert fake.config.model_config.canary.tgt_lang == "en"
+
+
+def _cohere_variant(
+    monkeypatch: pytest.MonkeyPatch, payloads: dict[str, bytes], *, bad: str = ""
+) -> models.Variant:
+    files = tuple(
+        models.ModelFile(
+            name,
+            hashlib.sha256(b"tampered" if name == bad else data).hexdigest(),
+            len(data),
+        )
+        for name, data in payloads.items()
+    )
+    spec = models.Variant(
+        key="cohere-nano-int8",
+        size_bytes=sum(f.size_bytes for f in files),
+        kind="cohere",
+        directory="fake-cohere",
+        files_url="https://example.invalid/repo/resolve/abc",
+        files=files,
+    )
+    monkeypatch.setitem(models.VARIANTS, "cohere-nano-int8", spec)
+    return spec
+
+
+def _serve_files(monkeypatch: pytest.MonkeyPatch, payloads: dict[str, bytes]):
+    requested: list[str] = []
+
+    def fake_urlopen(url, *args, **kwargs):
+        requested.append(url)
+        return _BytesResponse(payloads[url.rsplit("/", 1)[1]])
+
+    monkeypatch.setattr(download.urllib.request, "urlopen", fake_urlopen)
+    return requested
+
+
+_COHERE_FILES = {
+    "encoder.onnx": b"enc",
+    "encoder.onnx.data": b"E" * 50,
+    "decoder.onnx": b"dec",
+    "tokens.txt": b"a 0\n",
+}
+
+
+def test_file_set_variant_downloads_each_pinned_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    _cohere_variant(monkeypatch, _COHERE_FILES)
+    requested = _serve_files(monkeypatch, _COHERE_FILES)
+
+    target = ensure_model(model_dir, "cohere-nano-int8")
+
+    assert target == model_dir / "fake-cohere"
+    assert {p.name for p in target.iterdir()} == set(_COHERE_FILES)
+    assert (target / "encoder.onnx.data").read_bytes() == b"E" * 50
+    assert requested == [
+        f"https://example.invalid/repo/resolve/abc/{name}" for name in _COHERE_FILES
+    ]
+    assert not list(model_dir.glob(".files-*"))
+
+
+def test_file_set_hash_mismatch_installs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    _cohere_variant(monkeypatch, _COHERE_FILES, bad="decoder.onnx")
+    _serve_files(monkeypatch, _COHERE_FILES)
+
+    with pytest.raises(ModelDownloadError, match="SHA-256.*decoder.onnx"):
+        ensure_model(model_dir, "cohere-nano-int8")
+
+    assert list(model_dir.iterdir()) == []
+
+
+def test_file_set_with_a_path_in_a_name_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    payloads = {"../evil.txt": b"x", "tokens.txt": b"a 0\n"}
+    _cohere_variant(monkeypatch, payloads)
+    _serve_files(monkeypatch, payloads)
+
+    with pytest.raises(ModelDownloadError, match="unsafe"):
+        ensure_model(model_dir, "cohere-nano-int8")
+
+    assert not (tmp_path / "evil.txt").exists()
+    assert list(model_dir.iterdir()) == []
+
+
+def test_cohere_variants_are_pinned_and_complete() -> None:
+    for key in ("cohere-nano-int8",):
+        spec = models.VARIANTS[key]
+        assert spec.kind == "cohere"
+        assert "/resolve/" in spec.files_url
+        assert spec.files_url.rsplit("/", 1)[1] != "main"
+        assert {f.name for f in spec.files} == {
+            "encoder.onnx",
+            "encoder.onnx.data",
+            "decoder.onnx",
+            "decoder.onnx.data",
+            "tokens.txt",
+            "LICENSE",
+            "NOTICE.md",
+        }
+        assert all(len(f.sha256) == 64 for f in spec.files)
+        assert spec.size_bytes == sum(f.size_bytes for f in spec.files)
+        assert len(spec.languages) == 14 and spec.languages[0] == "en"
+        assert spec.vendor == "Cohere Labs"
+    assert models.model_display_name("cohere-nano-int8").endswith("int8")
+
+
+class _FakeCohereRecognizer:
+    """Records the per-stream language option, which is what sherpa-onnx reads."""
+
+    def __init__(self) -> None:
+        self.languages: list[str] = []
+        self.decoded: list[int] = []
+
+    def create_stream(self):
+        from types import SimpleNamespace
+
+        stream = SimpleNamespace(result=SimpleNamespace(text=" hi "))
+        stream.set_option = lambda key, value: self.languages.append(f"{key}={value}")
+        stream.accept_waveform = lambda rate, samples: self.decoded.append(len(samples))
+        return stream
+
+    def decode_stream(self, stream) -> None:
+        pass
+
+
+def test_cohere_sets_language_per_stream_and_splits_long_audio() -> None:
+    import numpy as np
+
+    fake = _FakeCohereRecognizer()
+    transcriber = models.CohereTranscriber(fake, "cohere-nano-int8")
+    short = np.ones(160, dtype=np.float32)
+
+    assert transcriber.transcribe(short, 16000, "de-DE") == "hi"
+    transcriber.transcribe(short, 16000, "ru")  # unsupported -> en
+    transcriber.transcribe(short, 16000, None)
+    assert fake.languages == ["language=de", "language=en", "language=en"]
+
+    fake.decoded.clear()
+    fake.languages.clear()
+    long = np.ones(70 * 16000, dtype=np.float32)
+    assert transcriber.transcribe(long, 16000, "fr") == "hi hi hi"
+    assert fake.decoded == [30 * 16000, 30 * 16000, 10 * 16000]
+    assert fake.languages == ["language=fr"] * 3
+
+
+def test_cohere_empty_audio_and_bad_rate() -> None:
+    import numpy as np
+
+    fake = _FakeCohereRecognizer()
+    transcriber = models.CohereTranscriber(fake, "cohere-nano-int8")
+
+    assert transcriber.transcribe(np.zeros(0, dtype=np.float32), 0, "en") == ""
+    with pytest.raises(ValueError, match="sample rate"):
+        transcriber.transcribe(np.ones(10, dtype=np.float32), 0, "en")
+    assert fake.decoded == []
+
+
+def test_file_set_install_is_complete_or_redownloaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    spec = _cohere_variant(monkeypatch, _COHERE_FILES)
+    _serve_files(monkeypatch, _COHERE_FILES)
+    target = ensure_model(model_dir, "cohere-nano-int8")
+
+    # An older install without one of the files is not accepted as ready.
+    (target / "encoder.onnx.data").unlink()
+    assert not download._is_ready(target, spec)
+    requested = _serve_files(monkeypatch, _COHERE_FILES)
+    ensure_model(model_dir, "cohere-nano-int8")
+    assert (target / "encoder.onnx.data").read_bytes() == b"E" * 50
+    assert len(requested) == len(_COHERE_FILES)
+
+    # A complete install is left alone.
+    requested = _serve_files(monkeypatch, _COHERE_FILES)
+    ensure_model(model_dir, "cohere-nano-int8")
+    assert requested == []
+
+
+def test_stale_staging_directories_are_pruned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    (model_dir / ".files-dead").mkdir()
+    (model_dir / ".files-dead" / "x").write_bytes(b"x")
+    (model_dir / ".download-dead.tar.bz2").write_bytes(b"x")
+    _cohere_variant(monkeypatch, _COHERE_FILES)
+    _serve_files(monkeypatch, _COHERE_FILES)
+
+    ensure_model(model_dir, "cohere-nano-int8")
+
+    assert not [p for p in model_dir.iterdir() if p.name.startswith(".")]
+
+
+@pytest.mark.parametrize("name", ["", ".", ".."])
+def test_file_set_refuses_empty_and_dot_names(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    payloads = {name: b"x", "tokens.txt": b"a 0\n"}
+    _cohere_variant(monkeypatch, payloads)
+    _serve_files(monkeypatch, payloads)
+
+    with pytest.raises(ModelDownloadError, match="unsafe"):
+        ensure_model(model_dir, "cohere-nano-int8")
