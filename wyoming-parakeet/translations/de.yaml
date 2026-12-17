@@ -4,7 +4,8 @@ configuration:
     description: >-
       tdt-int8 (Standard, empfohlen für einen Pi 4): Englisch. ctc-int8 / *-fp32: Englisch. parakeet-v3-int8: 25 europäische Sprachen
       (automatisch erkannt, ~1 GB RAM). canary-int8: Englisch, Deutsch, Spanisch, Französisch.
-      nemotron-int8: Englisch, Streaming; zu langsam für einen Pi 4.
+      nemotron-int8: Englisch, Streaming; zu langsam für einen Pi 4. cohere-nano-int8: 14 Sprachen
+      (Cohere Transcribe 2.0 Nano, ~0,6-0,7 GB RAM, etwa 4x langsamer als tdt-int8, nutzt die Sprache der Pipeline).
   num_threads:
     name: CPU-Threads
     description: Threads für die Transkription (4 auf einem Raspberry Pi 4).

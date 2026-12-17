@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wyoming_parakeet",
         description=(
-            "NVIDIA Parakeet / Canary speech-to-text over the Wyoming protocol."
+            "Parakeet / Canary / Cohere speech-to-text over the Wyoming protocol."
         ),
     )
     parser.add_argument("--uri", default="tcp://0.0.0.0:10300", help="listen URI")
@@ -50,7 +50,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--variant",
         choices=sorted(VARIANTS),
         default=DEFAULT_VARIANT,
-        help="110M English (tdt/ctc), parakeet-v3 (25 langs) or canary (en/de/es/fr)",
+        help=(
+            "110M English (tdt/ctc), parakeet-v3 (25 langs), canary (en/de/es/fr) "
+            "or cohere-nano (14 langs)"
+        ),
     )
     parser.add_argument(
         "--num-threads", type=int, default=4, help="sherpa-onnx CPU threads"

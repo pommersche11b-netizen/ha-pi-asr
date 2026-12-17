@@ -34,7 +34,7 @@ from .voicelock import VoiceLock
 _LOGGER = logging.getLogger(__name__)
 
 PROGRAM_NAME = "parakeet-onnx"
-PROGRAM_DESCRIPTION = "NVIDIA Parakeet / Canary speech-to-text (sherpa-onnx)"
+PROGRAM_DESCRIPTION = "Parakeet / Canary / Cohere speech-to-text (sherpa-onnx)"
 _PROGRAM_URL = "https://github.com/k2-fsa/sherpa-onnx"
 
 #: With server-side VAD, give up if nobody starts speaking within this many
@@ -63,16 +63,14 @@ def build_info(
             AsrProgram(
                 name=PROGRAM_NAME,
                 description=PROGRAM_DESCRIPTION,
-                attribution=Attribution(
-                    name="NVIDIA NeMo / k2-fsa sherpa-onnx", url=_PROGRAM_URL
-                ),
+                attribution=Attribution(name="k2-fsa sherpa-onnx", url=_PROGRAM_URL),
                 installed=True,
                 version=version,
                 models=[
                     AsrModel(
                         name=model_display_name(variant),
                         description=f"{spec.model_name} ({variant})",
-                        attribution=Attribution(name="NVIDIA", url=spec.model_url),
+                        attribution=Attribution(name=spec.vendor, url=spec.model_url),
                         installed=True,
                         languages=list(spec.languages),
                         version=spec.model_version,

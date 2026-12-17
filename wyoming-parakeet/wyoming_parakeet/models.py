@@ -2,9 +2,10 @@
 
 Variants are sherpa-onnx exports of NVIDIA NeMo models: Parakeet TDT-CTC 110M
 (English, transducer or CTC head), Parakeet TDT 0.6B v3 (25 European languages)
-and Canary 180M Flash (en/de/es/fr).  Files are located by glob so fp32 and
-int8 archives, whose internal names differ only by the ``.int8`` infix, need no
-hardcoded paths.
+Canary 180M Flash (en/de/es/fr) and Cohere Transcribe 2.0 Nano (14 languages,
+8-bit).  Files are located by glob so fp32 and int8 archives, whose
+internal names differ only by the ``.int8`` infix, need no hardcoded paths.  The
+Cohere variants are plain Hugging Face file sets, pinned to one commit.
 """
 
 from __future__ import annotations
@@ -24,19 +25,36 @@ _RELEASE_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-mod
 
 
 @dataclass(frozen=True)
-class Variant:
-    """One downloadable model configuration."""
+class ModelFile:
+    """One file of a model that is published as a set of files, not an archive."""
 
-    key: str
-    archive: str
+    name: str
     sha256: str
     size_bytes: int
-    kind: str  # "transducer", "ctc", "canary" or "streaming"
+
+
+@dataclass(frozen=True, kw_only=True)
+class Variant:
+    """One downloadable model configuration.
+
+    A model is either one ``.tar.bz2`` archive (``archive`` and ``sha256``) or a
+    set of ``files`` fetched from ``files_url`` into the directory ``directory``.
+    """
+
+    key: str
+    archive: str = ""
+    sha256: str = ""
+    size_bytes: int
+    kind: str  # "transducer", "ctc", "canary", "cohere" or "streaming"
+    files: tuple[ModelFile, ...] = ()
+    files_url: str = ""  # base URL of ``files``; pin it to an immutable revision
+    directory: str = ""  # install directory name for ``files``
     model_name: str = "parakeet-tdt_ctc-110m"
     model_url: str = "https://huggingface.co/nvidia/parakeet-tdt_ctc-110m"
     model_version: str = "36000"
     languages: tuple[str, ...] = ("en",)
     display_name: str = ""  # defaults to "<model_name>-<key>"
+    vendor: str = "NVIDIA"  # model author, shown as the Wyoming attribution
 
     @property
     def url(self) -> str:
@@ -44,12 +62,26 @@ class Variant:
 
     @property
     def stem(self) -> str:
-        return self.archive.removesuffix(".tar.bz2")
+        return self.directory or self.archive.removesuffix(".tar.bz2")
 
     @property
     def is_int8(self) -> bool:
         return "int8" in self.key
 
+
+_COHERE_BASE = "https://huggingface.co/Sporer"
+
+_COHERE_TOKENS = ModelFile(
+    "tokens.txt",
+    "21ab6cd6f8e45f78021764f2e904e66434ff3a82508463a7f0a218eada320899",
+    207432,
+)
+
+# Cohere models are told the language and have no automatic detection.  The
+# order puts English first, the fallback for an unsupported pipeline language.
+_COHERE_LANGUAGES = (
+    "en", "de", "fr", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "ko", "vi",
+)  # fmt: skip
 
 VARIANTS: dict[str, Variant] = {
     "tdt-int8": Variant(
@@ -144,6 +176,56 @@ VARIANTS: dict[str, Variant] = {
         model_url="https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b",
         model_version="560ms",
         display_name="nemotron-speech-streaming-en-0.6b-int8",
+    ),
+    "cohere-nano-int8": Variant(
+        key="cohere-nano-int8",
+        size_bytes=517_952_194,
+        kind="cohere",
+        directory="sherpa-onnx-cohere-transcribe-2.0-nano-int8",
+        files_url=(
+            f"{_COHERE_BASE}/sherpa-onnx-cohere-transcribe-2.0-nano-int8"
+            "/resolve/9bff1a1247b6d156ed361deecbebbc644faeba79"
+        ),
+        files=(
+            ModelFile(
+                "encoder.onnx",
+                "c4ef6ee9a3f15c99b3ee709de848e1336fc1cc4d64480ab2edae7abecf9bf76c",
+                2434985,
+            ),
+            ModelFile(
+                "encoder.onnx.data",
+                "3598ea22525ec29c7a4f59b13833fd98c68efb9df9cb84702de1c848307ddece",
+                371791872,
+            ),
+            ModelFile(
+                "decoder.onnx",
+                "0550d6079c2e8e8dcf459efc915d31592a711d627bf4e480d1ae7bb74d160a4f",
+                452998,
+            ),
+            ModelFile(
+                "decoder.onnx.data",
+                "edcf36a57a2e885e1c1b0af3748481a068bc768226ec23b06d9307e14482a866",
+                143052800,
+            ),
+            _COHERE_TOKENS,
+            # Apache-2.0 asks that the licence and notice travel with the weights.
+            ModelFile(
+                "LICENSE",
+                "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+                11358,
+            ),
+            ModelFile(
+                "NOTICE.md",
+                "032d6b7202b96d6f708662346551715ecb09d52557b560efaf6a09ece9ff9701",
+                749,
+            ),
+        ),
+        model_name="cohere-transcribe-2.0-nano",
+        model_url="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        model_version="2.0-int8",
+        display_name="cohere-transcribe-2.0-nano-int8",
+        languages=_COHERE_LANGUAGES,
+        vendor="Cohere Labs",
     ),
 }
 
@@ -247,6 +329,37 @@ class CanaryTranscriber(ParakeetTranscriber):
         return super().transcribe(samples, rate, wanted)
 
 
+class CohereTranscriber(ParakeetTranscriber):
+    """Cohere Transcribe takes the language per stream and handles ~35 s per call.
+
+    Longer audio would silently lose its tail, so it is decoded in pieces.
+    """
+
+    #: Seconds per decode call; the model's own limit is about 35 s.
+    CHUNK_SECONDS = 30.0
+
+    def transcribe(
+        self, samples: np.ndarray, rate: int, language: str | None = None
+    ) -> str:
+        if samples.size == 0:
+            return ""
+        if rate <= 0:
+            raise ValueError(f"sample rate must be positive, got {rate}")
+
+        # sherpa-onnx 2.0.4 ignores set_config() for this model; the language is
+        # only read from the stream's options.
+        wanted = resolve_language(self._variant, language)
+        step = max(1, int(self.CHUNK_SECONDS * rate))
+        parts = []
+        for start in range(0, samples.size, step):
+            stream = self._recognizer.create_stream()
+            stream.set_option("language", wanted)
+            stream.accept_waveform(rate, samples[start : start + step])
+            self._recognizer.decode_stream(stream)
+            parts.append((stream.result.text or "").strip())
+        return " ".join(part for part in parts if part)
+
+
 class StreamingSession:
     """One utterance fed to an online recognizer as the audio arrives."""
 
@@ -343,6 +456,14 @@ def load_recognizer(path: Path, variant: str, num_threads: int = 4) -> Transcrib
             tgt_lang=spec.languages[0],
             num_threads=num_threads,
         )
+    elif spec.kind == "cohere":
+        recognizer = sherpa_onnx.OfflineRecognizer.from_cohere_transcribe(
+            encoder=str(directory / "encoder.onnx"),
+            decoder=str(directory / "decoder.onnx"),
+            tokens=str(tokens),
+            language=spec.languages[0],
+            num_threads=num_threads,
+        )
     else:
         recognizer = sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
             model=str(_pick(directory, "model", int8=spec.is_int8)),
@@ -355,4 +476,6 @@ def load_recognizer(path: Path, variant: str, num_threads: int = 4) -> Transcrib
     )
     if spec.kind == "canary":
         return CanaryTranscriber(recognizer, variant)
+    if spec.kind == "cohere":
+        return CohereTranscriber(recognizer, variant)
     return ParakeetTranscriber(recognizer, variant)

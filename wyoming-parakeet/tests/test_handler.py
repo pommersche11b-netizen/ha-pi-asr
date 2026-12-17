@@ -79,7 +79,7 @@ def test_build_info_shape() -> None:
     assert info.type == "info"
     program = info.data["asr"][0]
     assert program["name"] == "parakeet-onnx"
-    assert program["description"].startswith("NVIDIA Parakeet")
+    assert program["description"].startswith("Parakeet")
     assert program["installed"] is True
     assert program["version"] == "0.1.0"
     assert program["supports_transcript_streaming"] is False
@@ -132,6 +132,11 @@ def test_build_info_lists_multilingual_languages() -> None:
     assert canary["name"] == "canary-180m-flash-int8"
     assert canary["languages"] == ["en", "de", "es", "fr"]
 
+    cohere = build_info("0.2.0", "cohere-nano-int8").event().data["asr"][0]["models"][0]
+    assert cohere["name"] == "cohere-transcribe-2.0-nano-int8"
+    assert cohere["attribution"]["name"] == "Cohere Labs"
+    assert len(cohere["languages"]) == 14
+
 
 @pytest.mark.parametrize(
     ("variant", "requested", "expected"),
@@ -141,6 +146,8 @@ def test_build_info_lists_multilingual_languages() -> None:
         ("canary-int8", "nl", "en"),
         ("parakeet-v3-int8", "pl", "pl"),
         ("tdt-int8", "de", "en"),
+        ("cohere-nano-int8", "ja", "ja"),
+        ("cohere-nano-int8", "ru", "en"),
     ],
 )
 async def test_requested_language_reaches_transcriber_and_transcript(

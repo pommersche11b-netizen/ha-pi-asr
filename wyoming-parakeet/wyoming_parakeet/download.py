@@ -1,14 +1,19 @@
-"""Fetch, verify and extract a pinned model archive.
+"""Fetch, verify and extract a pinned model archive or file set.
 
 The release tag on GitHub is mutable; the SHA-256 in :mod:`models` is not, so
 every download is hashed before it is extracted.  Extraction is confined to the
 model directory and uses ``tarfile``'s ``data`` filter, which strips absolute
 paths, ``..`` components, links and device nodes.
+
+Models published as plain files (the Cohere variants) are fetched one file at a
+time from a URL pinned to a commit, each hashed as it arrives, into a staging
+directory that only becomes the model directory once every file has verified.
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import logging
 import os
 import shutil
@@ -17,7 +22,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from .models import Variant, get_variant, model_path
+from .models import ModelFile, Variant, get_variant, model_path
 from .progress import CountingReader, Progress
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,18 +43,26 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _is_ready(target: Path) -> bool:
-    return (target / "tokens.txt").is_file()
+def _is_ready(target: Path, spec: Variant | None = None) -> bool:
+    """Ready: tokens.txt exists and, for a file set, every file has its size."""
+    if not (target / "tokens.txt").is_file():
+        return False
+    if spec is None:
+        return True
+    for item in spec.files:
+        path = target / item.name
+        if not path.is_file() or path.stat().st_size != item.size_bytes:
+            return False
+    return True
 
 
-def _download(variant: Variant, destination: Path) -> None:
-    """Stream the archive to ``destination``, verifying the digest as it goes."""
+def _fetch(
+    url: str, destination: Path, expected: str, label: str, progress: Progress
+) -> None:
+    """Stream ``url`` to ``destination`` and require its SHA-256 to be ``expected``."""
     digest = hashlib.sha256()
     try:
-        with urllib.request.urlopen(variant.url, timeout=60) as response:
-            length = response.headers.get("Content-Length")
-            total = int(length) if length and length.isdigit() else variant.size_bytes
-            progress = Progress(_LOGGER, f"download {variant.key}", total)
+        with urllib.request.urlopen(url, timeout=60) as response:
             with open(destination, "wb") as handle:
                 while True:
                     block = response.read(_CHUNK)
@@ -58,19 +71,71 @@ def _download(variant: Variant, destination: Path) -> None:
                     digest.update(block)
                     handle.write(block)
                     progress.update(len(block))
-            progress.finish("complete")
-    except OSError as err:
+    except (OSError, http.client.HTTPException) as err:
         destination.unlink(missing_ok=True)
-        raise ModelDownloadError(f"download failed for {variant.url}: {err}") from err
+        raise ModelDownloadError(f"download failed for {url}: {err}") from err
 
     actual = digest.hexdigest()
-    if actual != variant.sha256:
+    if actual != expected:
         destination.unlink(missing_ok=True)
         raise ModelDownloadError(
-            f"SHA-256 mismatch for {variant.archive}: "
-            f"expected {variant.sha256}, got {actual}"
+            f"SHA-256 mismatch for {label}: expected {expected}, got {actual}"
         )
+
+
+def _download(variant: Variant, destination: Path) -> None:
+    """Stream the archive to ``destination``, verifying the digest as it goes."""
+    progress = Progress(_LOGGER, f"download {variant.key}", variant.size_bytes)
+    _fetch(variant.url, destination, variant.sha256, variant.archive, progress)
+    progress.finish("complete")
     _LOGGER.info("download %s: SHA-256 verified", variant.key)
+
+
+def _prune_stale(root: Path) -> None:
+    """Remove staging leftovers of a download that was killed mid-way."""
+    for pattern in (".files-*", ".extract-*", ".download-*"):
+        for stale in root.glob(pattern):
+            if stale.is_dir():
+                shutil.rmtree(stale, ignore_errors=True)
+            else:
+                stale.unlink(missing_ok=True)
+
+
+def _file_url(variant: Variant, item: ModelFile) -> str:
+    return f"{variant.files_url}/{item.name}"
+
+
+def _install_files(variant: Variant, destination: Path) -> None:
+    """Fetch every file of ``variant`` into a staging directory, then move it in."""
+    staging = Path(tempfile.mkdtemp(prefix=".files-", dir=destination.parent))
+    try:
+        total = sum(item.size_bytes for item in variant.files)
+        progress = Progress(_LOGGER, f"download {variant.key}", total)
+        for item in variant.files:
+            if (
+                not item.name
+                or item.name in {".", ".."}
+                or Path(item.name).name != item.name
+            ):
+                raise ModelDownloadError(f"unsafe file name: {item.name!r}")
+            _fetch(
+                _file_url(variant, item),
+                staging / item.name,
+                item.sha256,
+                item.name,
+                progress,
+            )
+        progress.finish("complete")
+        _LOGGER.info(
+            "download %s: %d files, SHA-256 verified", variant.key, len(variant.files)
+        )
+        if not _is_ready(staging, variant):
+            raise ModelDownloadError(f"incomplete file set for {variant.key}")
+        if destination.exists():
+            shutil.rmtree(destination)
+        os.replace(staging, destination)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def _check_member(member: tarfile.TarInfo, root: Path) -> None:
@@ -144,7 +209,7 @@ def ensure_model(model_dir: Path, variant: str, allow_download: bool = True) -> 
     root = Path(model_dir)
     target = model_path(root, variant)
 
-    if _is_ready(target):
+    if _is_ready(target, spec):
         _LOGGER.debug("model %s already present at %s", variant, target)
         return target
 
@@ -154,6 +219,23 @@ def ensure_model(model_dir: Path, variant: str, allow_download: bool = True) -> 
         )
 
     root.mkdir(parents=True, exist_ok=True)
+    _prune_stale(root)
+    if spec.files:
+        _LOGGER.info(
+            "downloading %s (%d bytes) from %s",
+            spec.key,
+            spec.size_bytes,
+            spec.files_url,
+        )
+        try:
+            _install_files(spec, target)
+        except ModelDownloadError:
+            raise
+        except Exception as err:  # noqa: BLE001 - surface as one typed failure
+            raise ModelDownloadError(f"failed to install {spec.key}: {err}") from err
+        _LOGGER.info("model %s ready at %s", variant, target)
+        return target
+
     fd, tmp_name = tempfile.mkstemp(prefix=".download-", suffix=".tar.bz2", dir=root)
     os.close(fd)
     archive_path = Path(tmp_name)

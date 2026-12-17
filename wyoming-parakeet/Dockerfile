@@ -24,6 +24,7 @@ RUN python -m venv "${VIRTUAL_ENV}" \
     && "${VIRTUAL_ENV}/bin/pip" install -r requirements.txt
 
 COPY wyoming_parakeet ./wyoming_parakeet
+COPY THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
 

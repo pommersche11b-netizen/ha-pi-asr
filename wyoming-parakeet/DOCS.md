@@ -1,6 +1,6 @@
 # Wyoming Parakeet ASR
 
-Local speech-to-text for Home Assistant. Runs NVIDIA **Parakeet** or **Canary** models
+Local speech-to-text for Home Assistant. Runs NVIDIA **Parakeet** or **Canary** or Cohere **Transcribe** models
 on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like the
 `moonshine-onnx` service, so Assist pipelines can use either.
 
@@ -32,11 +32,23 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 | `tdt-fp32`, `ctc-fp32` | English | ~450 MB | more | Full precision; rarely worth it on a Pi. |
 | `parakeet-v3-int8` | 25 European languages | 487 MB | ~920 MB | Detects the spoken language itself. About 1.6x slower than `tdt-int8`. |
 | `canary-int8` | English, German, Spanish, French | 154 MB | ~430 MB | Uses the Assist pipeline's language. About 2.6x slower than `tdt-int8`. |
+| `cohere-nano-int8` | 14 languages (see below) | 518 MB | ~600 MB | Cohere Transcribe 2.0 Nano, 8-bit. Uses the Assist pipeline's language. About 4x slower than `tdt-int8` on x86 (not yet measured on a Pi 4). |
 | `nemotron-int8` | English | 464 MB | ~950 MB | Streaming: transcribes while you speak. About 17x the compute of `tdt-int8`; **too slow for a Pi 4** (see below). |
 
 `parakeet-v3-int8` languages: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian,
 Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish,
 Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian, Ukrainian.
+
+**`cohere-nano-int8`** (Cohere Transcribe 2.0 Nano, 8-bit, Apache-2.0) covers
+Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish,
+Portuguese, Spanish and Vietnamese. It is told the pipeline's language and does not detect
+it; an unsupported pipeline language falls back to English. There are no timestamps and
+audio longer than 30 s is decoded in 30 s pieces. Text keeps punctuation and
+capitals. The files are a community conversion for sherpa-onnx
+([Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8](https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8)) pinned
+to one commit and checked file by file against SHA-256 on download. On an x86 desktop it
+decodes 3.8 s of speech in about 0.2 s, about 4x the compute of `tdt-int8`; `tdt-int8` stays
+the recommended Pi 4 default.
 
 **`nemotron-int8`** (NVIDIA Nemotron Speech Streaming 0.6B, 560 ms chunks) decodes each
 half second of audio as it arrives, so the transcript is ready about 0.15 s after you stop
@@ -159,6 +171,7 @@ Measured on a Raspberry Pi 4 (about 1.5 MB/s download):
 |---|---|---|
 | `tdt-int8` | 103 MB | about 1½ minutes |
 | `canary-int8` | 147 MB | about 2–3 minutes (estimate) |
+| `cohere-nano-int8` | 494 MB | about 6 minutes (estimate) |
 | `parakeet-v3-int8` | 465 MB | about 6 minutes |
 
 The **Log** tab shows progress every 5 % (and at least every 30 s), with the current and
@@ -198,10 +211,17 @@ Everything lives under `/data`:
 /data/models/<archive-stem>/     the extracted model (encoder/decoder/joiner or model.onnx, tokens.txt)
 ```
 
-The model is downloaded once on first start (108–487 MB depending on `variant`), verified against a
-pinned SHA-256, and extracted atomically. If the hash does not match, the download is
+The model is downloaded once on first start (108–518 MB depending on `variant`), verified against a
+pinned SHA-256 (per file for the Cohere variants), and extracted atomically. If the hash does not match, the download is
 deleted and the add-on exits non-zero rather than running with a corrupt model. Changing
 `variant` downloads the other archive; switching back reuses the existing copy.
+
+## Licences and notices
+
+The add-on's code is MIT ([`LICENSE`](https://github.com/pommersche11b-netizen/ha-pi-asr/blob/main/LICENSE)).
+Every model, runtime library, licence and notice file is listed with links in
+[`THIRD_PARTY_NOTICES.md`](https://github.com/pommersche11b-netizen/ha-pi-asr/blob/main/wyoming-parakeet/THIRD_PARTY_NOTICES.md);
+a copy is also in the image at `/app/THIRD_PARTY_NOTICES.md`.
 
 ## Discovery
 
@@ -284,8 +304,8 @@ files at the next start. Deleting them in the web page empties the folder immedi
   empty transcript, which Assist treats as "nothing heard".
 - **Out of memory on a Pi with 1 GB**: use `variant: ctc-int8` and `num_threads: 2`.
   `parakeet-v3-int8` needs about 1 GB on its own; use a 4 GB Pi or `canary-int8`.
-- **Wrong language**: `tdt-*` and `ctc-*` are English-only. Use `parakeet-v3-int8` or
-  `canary-int8`, then reload the integration (see [Models](#models)).
+- **Wrong language**: `tdt-*` and `ctc-*` are English-only. Use `parakeet-v3-int8`,
+  `canary-int8` or `cohere-nano-int8`, then reload the integration (see [Models](#models)).
 - **Commands get cut off mid-sentence with `vad` on**: raise `vad_silence_seconds` (try 1.0).
 - **Waits too long after you stop talking with `vad` on**: lower `vad_silence_seconds`.
 - **`parakeet-onnx` missing from a non-English pipeline**: the integration still has the
