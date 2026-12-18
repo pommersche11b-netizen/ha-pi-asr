@@ -6,6 +6,15 @@ configuration:
       (auto-detected, ~1 GB RAM). canary-int8: English, German, Spanish, French.
       nemotron-int8: English, streaming; too slow for a Pi 4. cohere-nano-int8: 14 languages
       (Cohere Transcribe 2.0 Nano, ~0.6-0.7 GB RAM, about 4x slower than tdt-int8, uses the pipeline language).
+      Licences, to read before the first download: tdt-*, ctc-*, parakeet-v3-int8 and
+      canary-int8 are CC-BY-4.0: https://creativecommons.org/licenses/by/4.0/legalcode |
+      nemotron-int8 is under the NVIDIA Open Model License: https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/ |
+      cohere-nano-int8 is Apache-2.0: https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/LICENSE and https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/NOTICE.md |
+      Everything, including libraries: https://github.com/pommersche11b-netizen/ha-pi-asr/blob/main/wyoming-parakeet/THIRD_PARTY_NOTICES.md
+  clean_transcript:
+    name: Clean transcript (Cohere)
+    description: >-
+      Only for cohere-nano-int8. On leaves out fillers such as "uh" (recommended). Off keeps them. Repeated words stay either way.
   num_threads:
     name: CPU threads
     description: Threads used for transcription (4 on a Raspberry Pi 4).

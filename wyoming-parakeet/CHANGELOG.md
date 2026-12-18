@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.1
+
+- New option `clean_transcript` (default on): `cohere-nano-int8` leaves out fillers such as "uh".
+  Off keeps them. Checked on a generated clip: on gives "35 degrees", off gives "uh, 35 degrees".
+- The licence of each model is shown in the **Model** option description (English and German;
+  Home Assistant shows these as plain text, so copy the URL) and in a per-model table in the
+  Documentation tab, where the links are clickable. The licence is also logged when a model
+  download starts.
+
 ## 0.7.0
 
 - New variant `cohere-nano-int8`: Cohere Transcribe 2.0 Nano (8-bit),

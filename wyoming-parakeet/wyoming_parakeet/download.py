@@ -220,6 +220,9 @@ def ensure_model(model_dir: Path, variant: str, allow_download: bool = True) -> 
 
     root.mkdir(parents=True, exist_ok=True)
     _prune_stale(root)
+    _LOGGER.info("model licence: %s (%s)", spec.license, spec.license_url)
+    if spec.notice_url:
+        _LOGGER.info("model notice: %s", spec.notice_url)
     if spec.files:
         _LOGGER.info(
             "downloading %s (%d bytes) from %s",

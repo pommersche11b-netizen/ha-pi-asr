@@ -33,6 +33,9 @@ class ModelFile:
     size_bytes: int
 
 
+_CC_BY_4 = "https://creativecommons.org/licenses/by/4.0/legalcode"
+
+
 @dataclass(frozen=True, kw_only=True)
 class Variant:
     """One downloadable model configuration.
@@ -55,6 +58,9 @@ class Variant:
     languages: tuple[str, ...] = ("en",)
     display_name: str = ""  # defaults to "<model_name>-<key>"
     vendor: str = "NVIDIA"  # model author, shown as the Wyoming attribution
+    license: str = "CC-BY-4.0"
+    license_url: str = _CC_BY_4
+    notice_url: str = ""  # a NOTICE file, where the model ships one
 
     @property
     def url(self) -> str:
@@ -70,6 +76,10 @@ class Variant:
 
 
 _COHERE_BASE = "https://huggingface.co/Sporer"
+_COHERE_LICENSE_BASE = (
+    f"{_COHERE_BASE}/sherpa-onnx-cohere-transcribe-2.0-nano-int8"
+    "/blob/9bff1a1247b6d156ed361deecbebbc644faeba79"
+)
 
 _COHERE_TOKENS = ModelFile(
     "tokens.txt",
@@ -176,6 +186,10 @@ VARIANTS: dict[str, Variant] = {
         model_url="https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b",
         model_version="560ms",
         display_name="nemotron-speech-streaming-en-0.6b-int8",
+        license="NVIDIA Open Model License",
+        license_url=(
+            "https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/"
+        ),
     ),
     "cohere-nano-int8": Variant(
         key="cohere-nano-int8",
@@ -226,6 +240,9 @@ VARIANTS: dict[str, Variant] = {
         display_name="cohere-transcribe-2.0-nano-int8",
         languages=_COHERE_LANGUAGES,
         vendor="Cohere Labs",
+        license="Apache-2.0",
+        license_url=f"{_COHERE_LICENSE_BASE}/LICENSE",
+        notice_url=f"{_COHERE_LICENSE_BASE}/NOTICE.md",
     ),
 }
 
@@ -411,8 +428,14 @@ class StreamingTranscriber:
         return session.finish()
 
 
-def load_recognizer(path: Path, variant: str, num_threads: int = 4) -> Transcriber:
-    """Build a recognizer for ``variant`` from the extracted directory ``path``."""
+def load_recognizer(
+    path: Path, variant: str, num_threads: int = 4, clean_transcript: bool = True
+) -> Transcriber:
+    """Build a recognizer for ``variant`` from the extracted directory ``path``.
+
+    ``clean_transcript`` only matters for Cohere: clean leaves out fillers such as
+    "uh", verbatim keeps them.
+    """
     spec = get_variant(variant)
     directory = Path(path)
     tokens = directory / "tokens.txt"
@@ -463,6 +486,9 @@ def load_recognizer(path: Path, variant: str, num_threads: int = 4) -> Transcrib
             tokens=str(tokens),
             language=spec.languages[0],
             num_threads=num_threads,
+            # The model always punctuates; use_itn picks clean or verbatim.
+            use_punct=True,
+            use_itn=clean_transcript,
         )
     else:
         recognizer = sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
