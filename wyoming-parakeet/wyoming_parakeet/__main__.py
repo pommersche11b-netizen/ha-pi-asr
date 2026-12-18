@@ -86,6 +86,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="how sure Silero must be that a window is speech, 0.05-0.95 (with --vad)",
     )
     parser.add_argument(
+        "--clean-transcript",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "cohere-nano-int8 only: leave out fillers such as 'uh' "
+            "(--no-clean-transcript keeps them)"
+        ),
+    )
+    parser.add_argument(
         "--slow-client",
         action="store_true",
         help=(
@@ -277,7 +286,9 @@ def main(argv: list[str] | None = None) -> int:
     recorder: Recorder | None = None
     try:
         path = ensure_model(args.model_dir, args.variant, allow_download=args.download)
-        transcriber = load_recognizer(path, args.variant, args.num_threads)
+        transcriber = load_recognizer(
+            path, args.variant, args.num_threads, args.clean_transcript
+        )
         if args.vad:
             from .vad import ensure_vad_model
 

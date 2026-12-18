@@ -9,6 +9,7 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `variant` | see [Models](#models) | `tdt-int8` | Which model to run. |
+| `clean_transcript` | bool | `true` | Only for `cohere-nano-int8`: leave out fillers such as "uh" (Cohere's *clean* mode). Off keeps them (*verbatim*). Repeated words stay either way. Other models ignore it. |
 | `num_threads` | int 1–4 | `4` | sherpa-onnx CPU threads. Use 4 on a Pi 4; lower it if Home Assistant gets starved. |
 | `max_seconds` | int 5–120 | `30` | Longest accepted utterance, counted in **audio** seconds. At 0.2x real time a 30 s cap is 150 s of wall time. When it is reached, what arrived is transcribed. |
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
@@ -35,6 +36,16 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 | `cohere-nano-int8` | 14 languages (see below) | 518 MB | ~600 MB | Cohere Transcribe 2.0 Nano, 8-bit. Uses the Assist pipeline's language. About 4x slower than `tdt-int8` on x86 (not yet measured on a Pi 4). |
 | `nemotron-int8` | English | 464 MB | ~950 MB | Streaming: transcribes while you speak. About 17x the compute of `tdt-int8`; **too slow for a Pi 4** (see below). |
 
+Licence of each model (read it before the first download; the add-on's **Configuration** tab
+shows the same URLs as plain text under *Model*, which Home Assistant does not make
+clickable, and the log prints them when a download starts):
+
+| `variant` | Licence | Text |
+|---|---|---|
+| `tdt-*`, `ctc-*`, `parakeet-v3-int8`, `canary-int8` | CC-BY-4.0 | <https://creativecommons.org/licenses/by/4.0/legalcode> |
+| `nemotron-int8` | NVIDIA Open Model License | <https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/> |
+| `cohere-nano-int8` | Apache-2.0 | <https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/LICENSE> and <https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/NOTICE.md> |
+
 `parakeet-v3-int8` languages: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian,
 Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish,
 Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian, Ukrainian.
@@ -44,7 +55,7 @@ Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korea
 Portuguese, Spanish and Vietnamese. It is told the pipeline's language and does not detect
 it; an unsupported pipeline language falls back to English. There are no timestamps and
 audio longer than 30 s is decoded in 30 s pieces. Text keeps punctuation and
-capitals. The files are a community conversion for sherpa-onnx
+capitals. With `clean_transcript` on (the default) fillers such as "uh" are left out. The files are a community conversion for sherpa-onnx
 ([Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8](https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8)) pinned
 to one commit and checked file by file against SHA-256 on download. On an x86 desktop it
 decodes 3.8 s of speech in about 0.2 s, about 4x the compute of `tdt-int8`; `tdt-int8` stays

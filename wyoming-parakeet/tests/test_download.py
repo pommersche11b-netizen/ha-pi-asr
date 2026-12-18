@@ -471,3 +471,88 @@ def test_file_set_refuses_empty_and_dot_names(
 
     with pytest.raises(ModelDownloadError, match="unsafe"):
         ensure_model(model_dir, "cohere-nano-int8")
+
+
+def test_cohere_clean_transcript_selects_itn(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict] = []
+
+    class _Rec:
+        @staticmethod
+        def from_cohere_transcribe(**kwargs):
+            seen.append(kwargs)
+            return _FakeCohereRecognizer()
+
+    monkeypatch.setattr(models.sherpa_onnx, "OfflineRecognizer", _Rec)
+    path = Path("/nonexistent")
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+
+    models.load_recognizer(path, "cohere-nano-int8", 2)
+    models.load_recognizer(path, "cohere-nano-int8", 2, clean_transcript=False)
+
+    assert [(k["use_punct"], k["use_itn"]) for k in seen] == [
+        (True, True),
+        (True, False),
+    ]
+
+
+def test_every_variant_names_a_licence_with_a_link() -> None:
+    for spec in models.VARIANTS.values():
+        assert spec.license and spec.license_url.startswith("https://"), spec.key
+    cohere = models.get_variant("cohere-nano-int8")
+    assert cohere.license == "Apache-2.0"
+    assert cohere.license_url.endswith("/LICENSE")
+    assert cohere.notice_url.endswith("/NOTICE.md")
+    pinned = cohere.files_url.split("/resolve/")[1]
+    assert cohere.license_url.split("/blob/")[1].startswith(pinned + "/")
+    assert cohere.notice_url.split("/blob/")[1].startswith(pinned + "/")
+
+
+def test_configuration_screen_links_every_licence() -> None:
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    config = yaml.safe_load((root / "config.yaml").read_text())
+    for lang in ("en", "de"):
+        text = yaml.safe_load((root / "translations" / f"{lang}.yaml").read_text())
+        options = text["configuration"]
+        assert set(options) == set(config["options"]), lang
+        assert all(o.get("name") for o in options.values()), lang
+        description = options["variant"]["description"]
+        for spec in models.VARIANTS.values():
+            assert spec.license_url in description, (lang, spec.key)
+            if spec.notice_url:
+                assert spec.notice_url in description, (lang, spec.key)
+
+
+def test_licence_is_logged_when_a_download_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import dataclasses
+
+    spec = dataclasses.replace(
+        _cohere_variant(monkeypatch, _COHERE_FILES),
+        license_url="https://example.invalid/LICENSE",
+        notice_url="https://example.invalid/NOTICE.md",
+    )
+    monkeypatch.setitem(models.VARIANTS, "cohere-nano-int8", spec)
+    _serve_files(monkeypatch, _COHERE_FILES)
+    with caplog.at_level("INFO"):
+        ensure_model(tmp_path, "cohere-nano-int8")
+    assert "https://example.invalid/LICENSE" in caplog.text
+    assert "https://example.invalid/NOTICE.md" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        ensure_model(tmp_path, "cohere-nano-int8")  # already installed
+    assert "model licence" not in caplog.text
+
+
+def test_clean_transcript_flag_parses() -> None:
+    from wyoming_parakeet.__main__ import build_parser
+
+    def parse(*flags: str):
+        return build_parser().parse_args(["--model-dir", "/tmp/m", *flags])
+
+    assert parse().clean_transcript is True
+    assert parse("--no-clean-transcript").clean_transcript is False
+    assert parse("--clean-transcript").clean_transcript is True

@@ -26,6 +26,11 @@ VAD=$(opt vad "true")
 VAD_SILENCE_SECONDS=$(opt vad_silence_seconds "0.7")
 VAD_THRESHOLD=$(opt vad_threshold "0.5")
 DEBUG_RECORDINGS=$(opt debug_recordings "0")
+CLEAN_TRANSCRIPT=$(opt clean_transcript "true")
+CLEAN_ARGS=(--clean-transcript)
+if [ "${CLEAN_TRANSCRIPT}" != "true" ]; then
+    CLEAN_ARGS=(--no-clean-transcript)
+fi
 SLOW_CLIENT=$(opt slow_client "false")
 SLOW_CLIENT_SECONDS=$(opt slow_client_seconds "3")
 
@@ -54,7 +59,7 @@ fi
 MODEL_DIR=/data/models
 mkdir -p "${MODEL_DIR}"
 
-echo "wyoming-parakeet: variant=${VARIANT} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} vad=${VAD} vad_silence_seconds=${VAD_SILENCE_SECONDS} vad_threshold=${VAD_THRESHOLD} slow_client=${SLOW_CLIENT} slow_client_seconds=${SLOW_CLIENT_SECONDS} voice_lock=${VOICE_LOCK} voice_lock_samples=${VOICE_LOCK_SAMPLES} voice_lock_threshold=${VOICE_LOCK_THRESHOLD} voice_lock_reset=${VOICE_LOCK_RESET} debug_recordings=${DEBUG_RECORDINGS} debug_dir=/share/parakeet-debug web_port=8099 log_level=${LOG_LEVEL}"
+echo "wyoming-parakeet: variant=${VARIANT} clean_transcript=${CLEAN_TRANSCRIPT} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} vad=${VAD} vad_silence_seconds=${VAD_SILENCE_SECONDS} vad_threshold=${VAD_THRESHOLD} slow_client=${SLOW_CLIENT} slow_client_seconds=${SLOW_CLIENT_SECONDS} voice_lock=${VOICE_LOCK} voice_lock_samples=${VOICE_LOCK_SAMPLES} voice_lock_threshold=${VOICE_LOCK_THRESHOLD} voice_lock_reset=${VOICE_LOCK_RESET} debug_recordings=${DEBUG_RECORDINGS} debug_dir=/share/parakeet-debug web_port=8099 log_level=${LOG_LEVEL}"
 echo "wyoming-parakeet: model_dir=${MODEL_DIR} (arch=$(uname -m))"
 
 # Announce ourselves to the supervisor once the listener is up. Failure is
@@ -102,6 +107,7 @@ exec python3 -m wyoming_parakeet \
     --variant "${VARIANT}" \
     --num-threads "${NUM_THREADS}" \
     --max-seconds "${MAX_SECONDS}" \
+    "${CLEAN_ARGS[@]}" \
     "${VAD_ARGS[@]}" \
     "${SLOW_ARGS[@]}" \
     "${LOCK_ARGS[@]}" \
