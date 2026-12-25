@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.9.0
+
+- New option `word_lists` (default on): list names the model gets wrong, brands, people or
+  rooms, on a new **Words** page under **Open Web UI**. Changes apply to the next command
+  without a restart; the page works while the model is loading and on a phone.
+- New checkbox **Fix common mistakes in English commands** on the **Words** page (on by
+  default): repairs English commands from the words around them, for example
+  `Tim the lights to 20` -> `Dim the lights to 20`, `turn of the lights` ->
+  `turn off the lights` and `timer 420 minutes` -> `timer for 20 minutes`. Numbers
+  that could be meant, such as 15 or 50, are never changed. English only.
+- The **Words** page has a short how-to, and the
+  Recordings page links to it. Word list fixes keep the case of correct lowercase entries
+  (`Turn on` stays) and capitalise a fix at the start; the English home preset has more
+  room and device words.
+- Listed words boost the decoder on TDT and streaming models (`tdt-int8`, `parakeet-v3-int8`,
+  `nemotron-int8`); every model gets spelling fixes in the transcript. Pick a strength
+  (Low/Normal/High); aliases (`Jellyfin = jelly fin`) are used for fixes.
+- Presets for smart home and media names (on), English home words and German home words
+  (off), plus your own text with line-numbered problems and a list of words the current
+  model cannot boost. Settings live in `/data/words.json`; turning `word_lists` off disables
+  the feature (faster decoding) while the page still allows editing.
+- In tests with synthetic voices, `tdt-int8` got 42 of 75 difficult names right instead of 20,
+  `parakeet-v3-int8` 46 of 75 instead of 32 (German: 35 of 45 instead of 19). Word errors in 80
+  normal clips did not increase. `nemotron-int8` rose from 30 to 42, with slightly more errors
+  in normal speech (2.0 to 2.4 %).
+- With the first two presets and command fixes on, 287 of 348 spoken test commands (synthetic voices) came out
+  fully right with `tdt-int8` instead of 232, and 296 instead of 257 with `parakeet-v3-int8`.
+  None of 1,089 ordinary sentences was changed. Some rules were written from these tests, so
+  expect a smaller gain at home.
+- Decoding takes longer with word lists: about 50 % for `tdt-int8` and 20-30 % for
+  `parakeet-v3-int8` on a PC (not measured on a Pi). Switch `word_lists` off to undo that.
+
 ## 0.8.0
 
 **Faster**

@@ -105,8 +105,8 @@ def test_page_starts_when_debug_dir_is_unusable_and_before_model_download(
 
     real_serve_web = main_module.serve_web
 
-    def capture_serve_web(recorder, web_port, status=None):
-        server = real_serve_web(recorder, web_port, status)
+    def capture_serve_web(recorder, web_port, status=None, **kwargs):
+        server = real_serve_web(recorder, web_port, status, **kwargs)
         servers.append(server)
         return server
 

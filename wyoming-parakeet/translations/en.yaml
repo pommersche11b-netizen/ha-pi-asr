@@ -73,6 +73,14 @@ configuration:
     name: Clean transcript (Cohere)
     description: >-
       Only for cohere-nano-int8. On leaves out fillers such as "uh" (recommended). Off keeps them. Repeated words stay either way.
+  word_lists:
+    name: Word lists
+    description: >-
+      Names the model gets wrong (brands, people, rooms). Open the Parakeet sidebar panel
+      (or "Open Web UI") and choose Words to edit them. They are boosted while decoding and
+      fixed in the transcript. This makes recognition slower: about 50 % more decoding time with
+      tdt-int8 and 20-30 % with parakeet-v3-int8 (measured on a PC, not on a Pi). If answers feel
+      slow, switch it off; that also turns off the fixes for English commands.
   debug_recordings:
     name: Keep recordings for troubleshooting
     description: >-

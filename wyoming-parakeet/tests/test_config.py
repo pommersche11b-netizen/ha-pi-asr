@@ -21,9 +21,9 @@ def _toml_version(path: Path) -> str:
 
 def test_version_agrees_across_config_module_and_pyproject() -> None:
     config = yaml.safe_load((_ROOT / "config.yaml").read_text())
-    assert config["version"] == "0.8.0"
-    assert __version__ == "0.8.0"
-    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.8.0"
+    assert config["version"] == "0.9.0"
+    assert __version__ == "0.9.0"
+    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.9.0"
 
 
 def test_config_option_order_schema_ports_and_watchdog() -> None:
@@ -42,12 +42,15 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
         "voice_lock_threshold",
         "voice_lock_reset",
         "clean_transcript",
+        "word_lists",
         "debug_recordings",
         "log_level",
     ]
     assert list(config["schema"]) == list(config["options"])
     assert config["schema"]["num_threads"] == "int(1,16)"
     assert config["schema"]["max_seconds"] == "int(5,300)"
+    assert config["schema"]["word_lists"] == "bool"
+    assert config["options"]["word_lists"] is True
     assert config["ports"] == {"10300/tcp": 10300}
     assert config["ports_description"]["10300/tcp"]
     assert config["watchdog"] == "http://[HOST]:[PORT:8099]/health"
@@ -81,6 +84,20 @@ def test_translations_spell_out_the_tricky_options() -> None:
         "Benutzeroberfläche öffnen"
         in (de["configuration"]["debug_recordings"]["description"])
     )
+    assert "Words" in en["configuration"]["word_lists"]["description"]
+    assert "Open Web UI" in en["configuration"]["word_lists"]["description"]
+    assert "Words" in de["configuration"]["word_lists"]["description"]
+    # The speed cost must be explained where the option is switched on.
+    assert "50 %" in en["configuration"]["word_lists"]["description"]
+    assert "50 %" in de["configuration"]["word_lists"]["description"]
+
+
+def test_run_script_passes_word_list_flags_and_config_path() -> None:
+    run_sh = (_ROOT / "run.sh").read_text()
+    assert "--word-lists" in run_sh
+    assert "--no-word-lists" in run_sh
+    assert "--words-file /data/words.json" in run_sh
+    assert 'opt word_lists "true"' in run_sh
 
 
 def test_no_unpinned_pip_upgrade_and_no_curl_in_dockerfile() -> None:

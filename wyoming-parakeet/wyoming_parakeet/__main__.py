@@ -29,6 +29,7 @@ from .voicelock import (
     VoiceLock,
     ensure_speaker_model,
 )
+from .words import WordStore
 
 _LOGGER = logging.getLogger("wyoming_parakeet")
 
@@ -144,6 +145,23 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="download the model if it is missing",
+    )
+    parser.add_argument(
+        "--word-lists",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "boost listed words while decoding (tdt/streaming models) and fix "
+            "their spelling in the transcript"
+        ),
+    )
+    parser.add_argument(
+        "--words-file",
+        default="",
+        help=(
+            "JSON file for word list settings (empty: use defaults in memory; "
+            "the web page cannot save)"
+        ),
     )
     parser.add_argument(
         "--debug-recordings",
@@ -335,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     vad_pool: VadPool | None = None
     voice_lock: VoiceLock | None = None
     recorder: Recorder | None = None
+    words_store = WordStore(args.words_file or None)
     status = Status(
         version=__version__, variant=args.variant, vad=_vad_args_state(args)
     )
@@ -358,7 +377,13 @@ def main(argv: list[str] | None = None) -> int:
         # Started before the model download so "Open Web UI" shows the status
         # page instead of a 502 while the model is fetched.
         try:
-            serve_web(recorder, args.web_port, status)
+            serve_web(
+                recorder,
+                args.web_port,
+                status,
+                words=words_store,
+                word_lists=args.word_lists,
+            )
         except OSError:
             _LOGGER.exception(
                 "cannot serve the recordings page on port %d; continuing",
@@ -370,7 +395,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         path = ensure_model(args.model_dir, args.variant, allow_download=args.download)
         transcriber = load_recognizer(
-            path, args.variant, args.num_threads, args.clean_transcript
+            path,
+            args.variant,
+            args.num_threads,
+            args.clean_transcript,
+            words=words_store if args.word_lists else None,
         )
         if args.vad:
             from .vad import ensure_vad_model
@@ -405,6 +434,22 @@ def main(argv: list[str] | None = None) -> int:
         warm_up(transcriber)
     except Exception:  # noqa: BLE001 - a failed warm-up is not fatal
         _LOGGER.exception("warm-up decode failed; continuing")
+
+    if args.word_lists:
+        snapshot = words_store.snapshot
+        booster = words_store.booster
+        if booster is not None:
+            not_boosted = len(booster.plan(snapshot).unboosted)
+        else:
+            not_boosted = len(snapshot.entries)
+        _LOGGER.info(
+            "word lists: on, %d words, strength %s, %d not boosted by this model",
+            len(snapshot.entries),
+            snapshot.strength,
+            not_boosted,
+        )
+    else:
+        _LOGGER.info("word lists: off")
 
     status.set_phase("ready")
 

@@ -1,7 +1,7 @@
 name: "Wyoming Parakeet ASR"
 slug: wyoming_parakeet
 description: "Parakeet / Canary / Cohere speech-to-text (English or multilingual) via the Wyoming protocol."
-version: "0.8.0"
+version: "0.9.0"
 arch:
   - aarch64
   - amd64
@@ -44,6 +44,7 @@ options:
   voice_lock_threshold: 0.5
   voice_lock_reset: false
   clean_transcript: true
+  word_lists: true
   debug_recordings: 0
   log_level: "INFO"
 
@@ -61,5 +62,6 @@ schema:
   voice_lock_threshold: float(0.05,0.95)
   voice_lock_reset: bool
   clean_transcript: bool
+  word_lists: bool
   debug_recordings: int(0,500)
   log_level: list(DEBUG|INFO|WARNING|ERROR)

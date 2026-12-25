@@ -19,12 +19,14 @@ import wave
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 
 import numpy as np
 
+from . import webwords
 from .diag import Diagnosis
 from .status import Status
+from .words import WordStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -146,40 +148,6 @@ class Recorder:
                         continue
 
 
-_PAGE = """<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-{refresh}<title>Parakeet recordings</title>
-<style>
-:root{{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--muted:#555;--line:#ddd;
---link:#0b62c4;--btn:#0b62c4;--btntext:#fff;--warn:#9a5b00;--focus:#0b62c4}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#111;--fg:#e1e1e1;--muted:#9e9e9e;
---line:#333;--link:#4fc3f7;--btn:#03a9f4;--btntext:#111;--warn:#ffb74d;--focus:#4fc3f7}}}}
-body{{font:14px system-ui,sans-serif;margin:16px;color:var(--fg);background:var(--bg)}}
-a{{color:var(--link)}} table{{border-collapse:collapse;width:100%}}
-td,th{{border-bottom:1px solid var(--line);padding:8px;text-align:left;
-vertical-align:top}}
-.w{{color:var(--warn)}} .m{{color:var(--muted);font-size:12px}}
-.status{{color:var(--muted)}} audio{{width:220px;max-width:100%}}
-button{{background:var(--btn);color:var(--btntext);border:0;border-radius:4px;
-padding:8px 12px;cursor:pointer}}
-a:focus-visible,button:focus-visible{{outline:2px solid var(--focus);
-outline-offset:2px}}
-@media (max-width:600px){{
-thead{{display:none}} table,tbody,tr,td{{display:block;width:100%}}
-tr{{border-bottom:1px solid var(--line);padding:8px 0}}
-td{{border:0;padding:2px 0}}
-td::before{{content:attr(data-label) ": ";font-weight:600}}
-}}
-</style></head><body>
-<h2>Parakeet recordings</h2>
-<p class="status">Status: {status}</p>
-<p>{summary}</p>
-{controls}
-</body></html>
-"""
-
-
 def _outcome_label(outcome: str) -> str:
     return _OUTCOME_LABELS.get(outcome, outcome.replace("_", " "))
 
@@ -212,6 +180,7 @@ def _render_page(recorder: Recorder | None, status: Status) -> bytes:
         rows = "".join(_row(recorder, p) for p in files)
         controls = (
             '<p><a href="all.zip">Download all (zip)</a></p>\n'
+            '<p>A name came out wrong? Add it under <a href="words">Words</a>.</p>\n'
             '<form method="post" action="delete" '
             "onsubmit=\"return confirm('Delete all recordings?')\">\n"
             "<button>Delete all</button></form>\n"
@@ -225,15 +194,18 @@ def _render_page(recorder: Recorder | None, status: Status) -> bytes:
             f"above 0 and restart the add-on."
         )
         controls = ""
-    page = _PAGE.format(
-        # Reload by itself only while the model is being prepared: a reload later
-        # would stop a recording that is playing.
-        refresh=""
-        if status.phase == "ready"
-        else '<meta http-equiv="refresh" content="10">\n',
-        status=html.escape(status.summary()),
-        summary=summary,
-        controls=controls,
+    body = (
+        "<h2>Parakeet recordings</h2>\n"
+        f'<p class="status">Status: {html.escape(status.summary())}</p>\n'
+        f"<p>{summary}</p>\n{controls}"
+    )
+    # Reload by itself only while the model is being prepared: a reload later
+    # would stop a recording that is playing.
+    refresh = (
+        "" if status.phase == "ready" else '<meta http-equiv="refresh" content="10">\n'
+    )
+    page = webwords.page(
+        "Parakeet recordings", body, current="recordings", refresh=refresh
     )
     return page.encode("utf-8")
 
@@ -274,9 +246,15 @@ def _parse_range(header: str, size: int) -> tuple[int, int] | None | str:
 
 
 def make_handler(
-    recorder: Recorder | None, status: Status | None = None
+    recorder: Recorder | None,
+    status: Status | None = None,
+    *,
+    words: WordStore | None = None,
+    word_lists: bool = True,
 ) -> type[BaseHTTPRequestHandler]:
     page_status: Status = status if status is not None else Status()
+    page_words: WordStore = words if words is not None else WordStore(None)
+    page_word_lists = word_lists
 
     class Handler(BaseHTTPRequestHandler):
         # A stalled client must not pin an HTTP worker thread forever.
@@ -412,6 +390,58 @@ def make_handler(
                 else:
                     self._stream(tmp, 0, size, "application/zip", extra)
 
+        def _post_words(self, store: WordStore) -> None:
+            length_header = self.headers.get("Content-Length")
+            if length_header is None:
+                self.send_error(411)
+                return
+            try:
+                length = int(length_header)
+            except ValueError:
+                self.send_error(411)
+                return
+            if length < 0:
+                self.send_error(411)
+                return
+            if length > webwords.MAX_BODY_BYTES:
+                self.send_error(413)
+                return
+            body = self.rfile.read(length)
+            if len(body) != length:
+                self.send_error(400)
+                return
+            try:
+                presets, strength, typed, commands = webwords.parse_post(body)
+            except webwords.WordFormError as err:
+                self.send_error(400, str(err))
+                return
+            try:
+                store.save(
+                    presets=presets,
+                    strength=strength,
+                    words=typed,
+                    commands=commands,
+                )
+            except Exception as err:  # noqa: BLE001 - page shows the failure
+                _LOGGER.warning("could not save word list: %s", err)
+                page = webwords.render_words(
+                    store,
+                    page_status,
+                    word_lists=page_word_lists,
+                    error=f"Could not save the word list: {err}",
+                    form={
+                        "presets": set(presets),
+                        "strength": strength,
+                        "words": typed,
+                        "commands": commands,
+                    },
+                )
+                self._send(page, "text/html; charset=utf-8", code=500)
+                return
+            self.send_response(303)
+            self.send_header("Location", "words?saved=1")
+            self.end_headers()
+
         def _serve_get(self, *, head: bool) -> None:
             if not self._allowed():
                 return
@@ -422,6 +452,16 @@ def make_handler(
                     "text/html; charset=utf-8",
                     head=head,
                 )
+            elif path == "words":
+                query = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                saved = query.get("saved", [""])[-1] == "1"
+                page = webwords.render_words(
+                    page_words,
+                    page_status,
+                    saved=saved,
+                    word_lists=page_word_lists,
+                )
+                self._send(page, "text/html; charset=utf-8", head=head)
             elif path == "health":
                 ok = page_status.healthy()
                 self._send(
@@ -459,7 +499,9 @@ def make_handler(
                 self.send_error(403)
                 return
             path = unquote(self.path.split("?", 1)[0]).strip("/")
-            if path == "delete" and recorder is not None and recorder.keep > 0:
+            if path == "words":
+                self._post_words(page_words)
+            elif path == "delete" and recorder is not None and recorder.keep > 0:
                 recorder.clear()
                 self.send_response(303)
                 self.send_header("Location", "./")
@@ -474,10 +516,16 @@ def make_handler(
 
 
 def serve_web(
-    recorder: Recorder | None, port: int, status: Status | None = None
+    recorder: Recorder | None,
+    port: int,
+    status: Status | None = None,
+    *,
+    words: WordStore | None = None,
+    word_lists: bool = True,
 ) -> ThreadingHTTPServer:
-    """Start the download/status page on ``port`` in a daemon thread."""
-    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(recorder, status))
+    """Start the download/status/words page on ``port`` in a daemon thread."""
+    handler = make_handler(recorder, status, words=words, word_lists=word_lists)
+    server = ThreadingHTTPServer(("0.0.0.0", port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     _LOGGER.info("recordings page on port %d (Open Web UI in Home Assistant)", port)
     return server

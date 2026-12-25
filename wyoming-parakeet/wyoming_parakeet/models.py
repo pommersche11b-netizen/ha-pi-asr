@@ -11,13 +11,18 @@ Cohere variants are plain Hugging Face file sets, pinned to one commit.
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
 
+from .commands import fix_command
 from .protocols import Transcriber
+from .words import Snapshot, WordStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -298,6 +303,191 @@ def _pick(directory: Path, stem: str, *, int8: bool) -> Path:
     return (preferred or candidates)[0]
 
 
+def _token_characters(tokens_path: Path) -> frozenset[str]:
+    """Characters that exist as one-character tokens (bare or word-initial)."""
+    chars: set[str] = set()
+    with open(tokens_path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.rstrip("\r\n")
+            if not line:
+                continue
+            token, sep, _ = line.rpartition(" ")
+            if not sep:
+                continue
+            if len(token) == 1:
+                chars.add(token)
+            elif len(token) == 2 and token[0] == "\u2581":
+                chars.add(token[1])
+    return frozenset(chars)
+
+
+def _strip_accents(word: str) -> str:
+    word = word.replace("ß", "ss").replace("ẞ", "SS")
+    decomposed = unicodedata.normalize("NFKD", word)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _encodable_form(word: str, chars: frozenset[str]) -> str | None:
+    def ok(value: str) -> bool:
+        return all(ch == " " or ch in chars for ch in value)
+
+    if ok(word):
+        return word
+    stripped = _strip_accents(word)
+    if stripped != word and ok(stripped):
+        return stripped
+    return None
+
+
+#: Measured: above these scores the model invents words from the list.
+_BOOST_SCORES = {
+    "transducer": {"low": 2.0, "normal": 3.0, "high": 4.0},
+    "streaming": {"low": 1.0, "normal": 1.5, "high": 2.0},
+}
+
+
+@dataclass(frozen=True)
+class BoostPlan:
+    """Hotwords string for one snapshot plus the words left out."""
+
+    hotwords: str
+    unboosted: tuple[str, ...]
+
+
+class WordBooster:
+    """Builds and caches per-snapshot hotwords for one recognizer kind."""
+
+    def __init__(self, kind: str, tokens_path: Path, *, enabled: bool = True) -> None:
+        self.kind = kind
+        self.enabled = enabled
+        self._scores = _BOOST_SCORES.get(kind, {})
+        self._chars = _token_characters(tokens_path) if enabled else frozenset()
+        self._cache: tuple[Snapshot, BoostPlan] | None = None
+
+    def plan(self, snapshot: Snapshot) -> BoostPlan:
+        cached = self._cache
+        if cached is not None and cached[0] is snapshot:
+            return cached[1]
+        plan = self._build(snapshot)
+        self._cache = (snapshot, plan)
+        return plan
+
+    def _build(self, snapshot: Snapshot) -> BoostPlan:
+        words = [entry.word for entry in snapshot.entries]
+        if not self.enabled:
+            return BoostPlan("", tuple(words))
+        score = self._scores.get(snapshot.strength, self._scores.get("normal", 3.0))
+        hot: list[str] = []
+        left_out: list[str] = []
+        for word in words:
+            form = _encodable_form(word, self._chars)
+            if form is None:
+                left_out.append(word)
+            else:
+                hot.append(f"{form} :{score:.1f}")
+        return BoostPlan("/".join(hot), tuple(left_out))
+
+
+def _ensure_bpe_vocab(directory: Path, tokens: Path) -> Path:
+    """Return the model's bpe.vocab, generating it from tokens.txt if absent."""
+    target = directory / "bpe.vocab"
+    if target.is_file():
+        return target
+    lines: list[str] = []
+    with open(tokens, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.rstrip("\r\n")
+            if not line:
+                continue
+            token, index = line.rsplit(" ", 1)
+            lines.append(f"{token}\t{-int(index)}\n")
+    fd, tmp_name = tempfile.mkstemp(prefix=".bpe-", suffix=".tmp", dir=str(directory))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.writelines(lines)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def _commands_enabled(language: str | None, variant: str) -> bool:
+    """Command fixes are for English, or for a variant that is English only."""
+    try:
+        if get_variant(variant).languages == ("en",):
+            return True
+    except ValueError:
+        pass
+    if language is None:
+        return True
+    lang = language.strip().lower().replace("_", "-")
+    return lang == "en" or lang.startswith("en-")
+
+
+def _apply_fixes(
+    text: str,
+    snapshot: Snapshot | None,
+    language: str | None = None,
+    variant: str = "",
+) -> str:
+    if snapshot is None or not text:
+        return text
+    fixed = text
+    try:
+        fixed = snapshot.corrector.fix(text)
+    except Exception:  # noqa: BLE001 - never lose a transcript
+        _LOGGER.exception("word list correction failed; using raw transcript")
+        fixed = text
+    if snapshot.commands and _commands_enabled(language, variant):
+        try:
+            fixed = fix_command(fixed)
+        except Exception:  # noqa: BLE001 - never lose a transcript
+            _LOGGER.exception("command fixes failed; using corrected transcript")
+    if fixed != text:
+        _LOGGER.info("word list: %r -> %r", text, fixed)
+    return fixed
+
+
+def _snapshot_of(words: WordStore | None) -> Snapshot | None:
+    if words is None:
+        return None
+    try:
+        return words.snapshot
+    except Exception:  # noqa: BLE001 - word list failure must not lose audio
+        _LOGGER.exception("word list snapshot unavailable; continuing without it")
+        return None
+
+
+def _stream_hotwords(words: WordStore | None, snapshot: Snapshot | None) -> str:
+    if words is None or snapshot is None:
+        return ""
+    try:
+        booster = words.booster
+        if booster is None:
+            return ""
+        return booster.plan(snapshot).hotwords
+    except Exception:  # noqa: BLE001 - boosting is optional
+        _LOGGER.exception("word list hotwords failed; decoding without them")
+        return ""
+
+
+def _create_stream(recognizer, hotwords: str):
+    if not hotwords:
+        return recognizer.create_stream()
+    try:
+        return recognizer.create_stream(hotwords)
+    except Exception:  # noqa: BLE001 - a bad word list must not lose audio
+        _LOGGER.exception("creating a stream with hotwords failed; retrying without")
+        return recognizer.create_stream()
+
+
 class ParakeetTranscriber:
     """Thin wrapper around ``sherpa_onnx.OfflineRecognizer``.
 
@@ -306,9 +496,15 @@ class ParakeetTranscriber:
     recognizer is not documented as thread-safe.
     """
 
-    def __init__(self, recognizer: sherpa_onnx.OfflineRecognizer, variant: str) -> None:
+    def __init__(
+        self,
+        recognizer: sherpa_onnx.OfflineRecognizer,
+        variant: str,
+        words: WordStore | None = None,
+    ) -> None:
         self._recognizer = recognizer
         self._variant = variant
+        self._words = words
 
     @property
     def variant(self) -> str:
@@ -320,17 +516,25 @@ class ParakeetTranscriber:
         if samples.size == 0:
             return ""
 
-        stream = self._recognizer.create_stream()
+        snapshot = _snapshot_of(self._words)
+        hotwords = _stream_hotwords(self._words, snapshot)
+        stream = _create_stream(self._recognizer, hotwords)
         stream.accept_waveform(rate, samples)
         self._recognizer.decode_stream(stream)
-        return (stream.result.text or "").strip()
+        text = (stream.result.text or "").strip()
+        return _apply_fixes(text, snapshot, language, self._variant)
 
 
 class CanaryTranscriber(ParakeetTranscriber):
     """Canary needs the source language up front; switch it per request."""
 
-    def __init__(self, recognizer: sherpa_onnx.OfflineRecognizer, variant: str) -> None:
-        super().__init__(recognizer, variant)
+    def __init__(
+        self,
+        recognizer: sherpa_onnx.OfflineRecognizer,
+        variant: str,
+        words: WordStore | None = None,
+    ) -> None:
+        super().__init__(recognizer, variant, words)
         self._language = get_variant(variant).languages[0]
 
     def transcribe(
@@ -363,6 +567,7 @@ class CohereTranscriber(ParakeetTranscriber):
         if rate <= 0:
             raise ValueError(f"sample rate must be positive, got {rate}")
 
+        snapshot = _snapshot_of(self._words)
         # sherpa-onnx 2.0.4 ignores set_config() for this model; the language is
         # only read from the stream's options.
         wanted = resolve_language(self._variant, language)
@@ -374,7 +579,8 @@ class CohereTranscriber(ParakeetTranscriber):
             stream.accept_waveform(rate, samples[start : start + step])
             self._recognizer.decode_stream(stream)
             parts.append((stream.result.text or "").strip())
-        return " ".join(part for part in parts if part)
+        text = " ".join(part for part in parts if part)
+        return _apply_fixes(text, snapshot, wanted, self._variant)
 
 
 class StreamingSession:
@@ -384,9 +590,16 @@ class StreamingSession:
     #: right context get decoded.
     TAIL_SECONDS = 0.8
 
-    def __init__(self, recognizer: sherpa_onnx.OnlineRecognizer) -> None:
+    def __init__(
+        self,
+        recognizer: sherpa_onnx.OnlineRecognizer,
+        *,
+        snapshot: Snapshot | None = None,
+        hotwords: str = "",
+    ) -> None:
         self._recognizer = recognizer
-        self._stream = recognizer.create_stream()
+        self._snapshot = snapshot
+        self._stream = _create_stream(recognizer, hotwords)
         self._rate = 16000
 
     def accept(self, samples: np.ndarray, rate: int) -> None:
@@ -401,22 +614,31 @@ class StreamingSession:
         self._stream.input_finished()
         while self._recognizer.is_ready(self._stream):
             self._recognizer.decode_stream(self._stream)
-        return (self._recognizer.get_result(self._stream) or "").strip()
+        text = (self._recognizer.get_result(self._stream) or "").strip()
+        return _apply_fixes(text, self._snapshot, "en")
 
 
 class StreamingTranscriber:
     """Nemotron streaming: decodes during speech, so little is left at the end."""
 
-    def __init__(self, recognizer: sherpa_onnx.OnlineRecognizer, variant: str) -> None:
+    def __init__(
+        self,
+        recognizer: sherpa_onnx.OnlineRecognizer,
+        variant: str,
+        words: WordStore | None = None,
+    ) -> None:
         self._recognizer = recognizer
         self._variant = variant
+        self._words = words
 
     @property
     def variant(self) -> str:
         return self._variant
 
     def start_stream(self) -> StreamingSession:
-        return StreamingSession(self._recognizer)
+        snapshot = _snapshot_of(self._words)
+        hotwords = _stream_hotwords(self._words, snapshot)
+        return StreamingSession(self._recognizer, snapshot=snapshot, hotwords=hotwords)
 
     def transcribe(
         self, samples: np.ndarray, rate: int, language: str | None = None
@@ -429,12 +651,18 @@ class StreamingTranscriber:
 
 
 def load_recognizer(
-    path: Path, variant: str, num_threads: int = 4, clean_transcript: bool = True
+    path: Path,
+    variant: str,
+    num_threads: int = 4,
+    clean_transcript: bool = True,
+    words: WordStore | None = None,
 ) -> Transcriber:
     """Build a recognizer for ``variant`` from the extracted directory ``path``.
 
     ``clean_transcript`` only matters for Cohere: clean leaves out fillers such as
-    "uh", verbatim keeps them.
+    "uh", verbatim keeps them.  When ``words`` is given, transducers and streaming
+    models decode with modified beam search and per-stream hotwords; every model
+    gets the word list's spelling fixes.
     """
     spec = get_variant(variant)
     directory = Path(path)
@@ -442,7 +670,29 @@ def load_recognizer(
     if not tokens.is_file():
         raise FileNotFoundError(f"missing tokens file: {tokens}")
 
+    boost_options: dict[str, object] = {}
+    if words is not None and spec.kind in ("transducer", "streaming"):
+        try:
+            vocab = _ensure_bpe_vocab(directory, tokens)
+            booster = WordBooster(spec.kind, tokens)
+            boost_options = {
+                "decoding_method": "modified_beam_search",
+                "max_active_paths": 4,
+                "modeling_unit": "bpe",
+                "bpe_vocab": str(vocab),
+            }
+        except Exception as err:  # noqa: BLE001 - boosting is optional
+            _LOGGER.warning(
+                "word list boosting unavailable (%s); decoding greedy without it", err
+            )
+            booster = WordBooster(spec.kind, tokens, enabled=False)
+        words.set_booster(booster)
+    elif words is not None:
+        words.set_booster(None)
+
     if spec.kind == "streaming":
+        options = dict(boost_options)
+        options.setdefault("decoding_method", "greedy_search")
         online = sherpa_onnx.OnlineRecognizer.from_transducer(
             encoder=str(_pick(directory, "encoder", int8=spec.is_int8)),
             decoder=str(_pick(directory, "decoder", int8=spec.is_int8)),
@@ -450,7 +700,7 @@ def load_recognizer(
             tokens=str(tokens),
             num_threads=num_threads,
             model_type="nemo_transducer",
-            decoding_method="greedy_search",
+            **options,
         )
         _LOGGER.info(
             "loaded %s streaming recognizer from %s (%d threads)",
@@ -458,9 +708,11 @@ def load_recognizer(
             directory,
             num_threads,
         )
-        return StreamingTranscriber(online, variant)
+        return StreamingTranscriber(online, variant, words)
 
     if spec.kind == "transducer":
+        options = dict(boost_options)
+        options.setdefault("decoding_method", "greedy_search")
         recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
             encoder=str(_pick(directory, "encoder", int8=spec.is_int8)),
             decoder=str(_pick(directory, "decoder", int8=spec.is_int8)),
@@ -468,7 +720,7 @@ def load_recognizer(
             tokens=str(tokens),
             num_threads=num_threads,
             model_type="nemo_transducer",
-            decoding_method="greedy_search",
+            **options,
         )
     elif spec.kind == "canary":
         recognizer = sherpa_onnx.OfflineRecognizer.from_nemo_canary(
@@ -501,7 +753,7 @@ def load_recognizer(
         "loaded %s recognizer from %s (%d threads)", variant, directory, num_threads
     )
     if spec.kind == "canary":
-        return CanaryTranscriber(recognizer, variant)
+        return CanaryTranscriber(recognizer, variant, words)
     if spec.kind == "cohere":
-        return CohereTranscriber(recognizer, variant)
-    return ParakeetTranscriber(recognizer, variant)
+        return CohereTranscriber(recognizer, variant, words)
+    return ParakeetTranscriber(recognizer, variant, words)

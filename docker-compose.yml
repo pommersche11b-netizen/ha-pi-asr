@@ -27,6 +27,7 @@ services:
       - --no-vad # --vad plus --vad-silence-seconds 0.7 to detect end of speech here
       - --log-level
       - INFO
+      # Optional word lists: add `--word-lists` and `--words-file /data/words.json` above.
     volumes:
       - ./data:/data
     ports:

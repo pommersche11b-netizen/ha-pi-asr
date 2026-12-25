@@ -138,6 +138,9 @@ def check(config_path: Path) -> list[str]:
             value = options[key]
             if not isinstance(value, int) or not lo <= value <= hi:
                 errors.append(f"default {value!r} outside {rule_str}")
+        elif rule_str == "bool":
+            if not isinstance(options[key], bool):
+                errors.append(f"default {options[key]!r} is not a boolean")
 
     # SPEC section 6: no image key in v0.1 - HA builds the Dockerfile locally.
     if "image" in config:

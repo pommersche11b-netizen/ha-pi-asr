@@ -10,6 +10,7 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 |---|---|---|---|
 | `variant` | see [Models](#models) | `tdt-int8` | Which model to run. |
 | `clean_transcript` | bool | `true` | Only for `cohere-nano-int8`: leave out fillers such as "uh" (Cohere's *clean* mode). Off keeps them (*verbatim*). Repeated words stay either way. Other models ignore it. |
+| `word_lists` | bool | `true` | Names the model gets wrong (brands, people, rooms), edited under **Open Web UI** → **Words**; boosted while decoding and fixed in the transcript. Makes decoding slower: about 50 % with `tdt-int8`, 20-30 % with `parakeet-v3-int8` (PC, not measured on a Pi). See [Word lists](#word-lists). |
 | `num_threads` | int 1–16 | `4` | sherpa-onnx CPU threads. 4 is right for a Pi 4; lower it if Home Assistant gets starved. |
 | `max_seconds` | int 5–300 | `30` | Longest accepted utterance, counted in **audio** seconds. At 0.2x real time a 30 s cap is 150 s of wall time. When it is reached, what arrived is transcribed. |
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
@@ -179,6 +180,104 @@ Limits:
 - The profile is stored in the add-on's `/data/models/voice_profile.json` and never leaves
   the device.
 
+## Word lists
+
+With `word_lists` on (the default) you can list names the model gets wrong (brands, people,
+room names) on the **Words** page (**Open Web UI** → **Words**, or the sidebar panel
+*Parakeet*). Changes apply to the **next command**, without a restart. They are used in two
+ways: the decoder is boosted towards them for `tdt-*`, `parakeet-v3-int8` and `nemotron-int8`
+(transducer and streaming models), and the spelling is fixed in the finished transcript for
+every model, including `ctc-*`, `canary-int8` and `cohere-nano-int8`. Those non-boosting
+models get spelling fixes only; choose `tdt-int8` or `parakeet-v3-int8` for full effect.
+Turning `word_lists` off disables both (faster decoding); the page still lets you
+edit and save the list.
+
+Format, one entry per line (`#` starts a comment, blank lines are ignored):
+
+```
+Jellyfin
+Jellyfin = jelly fin, jellifant
+Philips Hue = phillips hue, phillips hugh
+```
+
+- The left side is the spelling that should appear; everything after `=` lists what the
+  model wrongly writes, separated by commas. Matching ignores case and surrounding
+  punctuation, and uses whole words only (a plural or possessive is not a match).
+- Up to 500 entries; at most 60 characters per word or alias; a word needs at least two
+  letters. `/`, `:`, `@`, `#`, `<`, `>`, `=` and control characters are rejected inside
+  words or aliases (`/` and ` :` are sherpa hotword syntax). Bad lines are listed on the page
+  with their line number; valid lines are still saved.
+- Two kinds of match are used: an exact (case-insensitive) word or alias match first, then a
+  sound-key match (for keys of length 4 or more for a single word, 7 or more when the tokens
+  are joined). A key shared by two different listed words is not used at all. Everyday words
+  are left out of the presets on purpose so ordinary phrases are not rewritten.
+- Presets: **Smart home and media names** (on by default, 65 words), **Home words, English**
+  (off), **Home words, German** (off). The presets themselves are fixed; to change one of
+  their entries, add the same word with your own `=` forms to your list.
+- Aliases are only used for spelling fixes; the decoder is boosted with the listed words
+  themselves.
+- Some words cannot be boosted by a particular model because a character is missing from
+  its token set (accents, hyphens or digits, for example). An accent-stripped form
+  (`ß` becomes `ss`) is tried automatically; anything still left out is listed on the
+  **Words** page and still gets spelling fixes.
+- Strength sets the decoder score per word (higher scores above these made the model invent
+  list words in our tests):
+
+  | Strength | Transducer (`tdt`, `parakeet-v3`) | Streaming (`nemotron`) |
+  |---|---|---|
+  | Low | 2.0 | 1.0 |
+  | Normal | 3.0 | 1.5 |
+  | High | 4.0 | 2.0 |
+
+  **High** finds more names but may write one that was not said.
+
+Tips:
+
+- Start with the names you actually hear wrong in the log, then add one alias per misheard
+  form. The log shows each change as `word list: 'old' -> 'new'`.
+- Use `=` when the model keeps mishearing a name in a particular way.
+- The startup log reports `word lists: on, N words, strength normal, M not boosted by this
+  model`; the page lists words that could not be boosted and any problems from the last
+  saved list.
+- In tests with synthetic voices, `tdt-int8` got 42 of 75 difficult names right instead of 20,
+  `parakeet-v3-int8` 46 of 75 instead of 32 (German: 35 of 45 instead of 19), without more
+  errors in 80 normal clips. `nemotron-int8` rose from 30 to 42, with slightly more errors in
+  normal speech. Your microphone and room will differ.
+- Boosting makes decoding slower: about 50 % for `tdt-int8` (39 to 58 ms per command on a PC),
+  20-30 % for `parakeet-v3-int8`; a Pi has not been measured. If answers feel slow, switch
+  `word_lists` off and restart.
+
+## Command fixes
+
+With word lists on, English commands also get small repairs that use only the words
+around the unclear one (on by default; switch **Fix common mistakes in English commands**
+off on the **Words** page to disable them). They run after the word list spelling fixes and
+only for English: when the pipeline language is missing or starts with `en` (`en`, `en-US`,
+`en_GB`), or for English-only models such as `tdt-int8`, `ctc-int8` and `nemotron-int8`.
+The log shows a changed transcript on the same `word list: 'old' -> 'new'` line.
+
+| What is fixed | Example | What is never changed, and why |
+|---|---|---|
+| `of` after turn/switch, or at the end after lights | `turn of the lights` -> `turn off the lights`, `turn it of` -> `turn it off`, `the lights of` -> `the lights off` | `turn of the century` (no device in the sentence), `turn up the volume` and `turn it up` (`up` is never touched) |
+| `an`/`and`/`in` after turn/switch | `turn an the lights` -> `turn on the lights`, `turn it in` -> `turn it on` | `in the kitchen lights are on` (not a command start) |
+| `him`, `turned`, `switched` | `turn him on` -> `turn it on`, `switched on the lights` -> `switch on the lights` | `turned on a dime` (no device, not the end of the command) |
+| `tim`, `him`, `dem`, `din`, `bim`, `gim`, `gin`, `then`, `in`, `bin`, `ben` before a light and a value | `Tim the lights to 20` -> `Dim the lights to 20` | `then the lights went out` and `in the kitchen lights are on` (no value follows) |
+| `said`, `tet`, `fit`, `cut`, `bet` setting a device or timer | `said the volume to 30` -> `set the volume to 30`, `tet a timer` -> `set a timer` | `he said the volume was low` (not a command start and no value) |
+| `likes`/`lice`/`lied`, `ceiling right`, `whole` before lights | `the likes to 20` -> `the lights to 20`, `ceiling right on` -> `ceiling light on`, `whole lights` -> `hall lights` | `a whole lot of light` (word is not directly before a light), `all lights off` (already right, and `all` is never `hall`), `certain lights off` (not a curtain command), `put it on the table right now` (`right` is not followed by on/off, a value or the end) |
+| Room words that sound like other rooms | `kitchens lights` -> `kitchen lights`, `bass lights` -> `bath lights`, `bet room` -> `bedroom`, `kits room` -> `kids room` | `bad room` (it can mean bedroom or bathroom), `path lights` (a real garden device), `take the chicken off`, `bedroom`/`bathroom` (never swapped), `kids room` (already right), `chicken recipe` (no light or on/off follows) |
+| Curtains, heating and volume | `clothes certain` -> `close curtain`, `eating to 21` -> `heating to 21`, `william up` -> `volume up` | `close certain windows` (the word does not end the command or come before a value) |
+| Media, queue and whole commands | `plate some music` -> `play some music`, `add milk to the cue` -> `add milk to the queue`, `Paws.` -> `Pause.` | `play Blade Runner` and `blade runner` (not a misheard `play` + media word), `add milk to the list` (not `to the q/cue/cute`), `unmute`, `and mute`, `on mute`, `what is the mood` (only whole single-word utterances are changed), `John Lennon` |
+| A number with a glued `for` or `to` | `timer 420 minutes` -> `timer for 20 minutes`, `set the lights 220 percent` -> `set the lights to 20 percent`, `set the heating 220 degrees` -> `set the heating to 20 degrees` | `set a timer for 420 minutes` (`for` is already there), `turn on the lights at 245` (a time), `25`, `28`, `15`, `50`, `13`–`19` and `30`–`90` (ordinary numbers are never rewritten), `set the heating 240 degrees` (out of range for degrees) |
+
+### Let your assistant ask back
+
+Apart from a glued `for` or `to` (last row), numbers stay as heard, because a level or timer that sounds
+odd can still be the one you meant. With a conversation agent, add an instruction such as:
+"When I set a timer or a level, repeat the number back first if it could be heard as 13 to
+19 or 30 to 90, as 15 instead of 50, or as 25 instead of 'to 5'. If 'all lights' and 'hall
+lights', or 'bedroom' and 'bathroom', could be confused, ask which one I mean before
+acting."
+
 ## First start and model changes
 
 The first start, and every change of `variant`, downloads and unpacks the model into
@@ -235,6 +334,7 @@ Everything lives under `/data`:
 
 ```
 /data/models/<archive-stem>/     the extracted model (encoder/decoder/joiner or model.onnx, tokens.txt)
+/data/words.json                 word list settings and user entries (presets, strength, raw text)
 ```
 
 The model is downloaded once on first start (108–518 MB depending on `variant`), verified against a
@@ -291,6 +391,9 @@ transcript (2.8s audio in 2.9s wall, 0.97x, decode 410 ms, RTF 0.15, pipeline la
 - **voice**: with the voice lock on, the similarity score and how long the check took.
 - **outcome**: the recording sidecar and the page show `ok`, `empty`, `rejected`,
   `no_speech` or `silence`, so a missing transcript can be explained later.
+- **word list**: when a spelling fix changes the transcript, one line is logged as
+  `word list: 'old' -> 'new'`. The startup log says whether word lists are on and how many
+  words this model cannot boost.
 
 `max_seconds` counts **audio** seconds, not wall time. A `max_seconds: 30` cap on a
 device uploading at `0.2x` is 150 s of wall time, which is why that cap now transcribes

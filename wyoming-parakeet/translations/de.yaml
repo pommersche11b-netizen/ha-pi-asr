@@ -77,6 +77,15 @@ configuration:
     name: Bereinigtes Transkript (Cohere)
     description: >-
       Nur für cohere-nano-int8. An lässt Füllwörter wie „äh“ weg (empfohlen). Aus behält sie. Wiederholte Wörter bleiben in beiden Fällen.
+  word_lists:
+    name: Wortlisten
+    description: >-
+      Namen, die das Modell falsch versteht (Marken, Personen, Räume). Öffne das
+      Seitenleisten-Panel Parakeet (oder „Benutzeroberfläche öffnen“) und wähle Words zum
+      Bearbeiten. Sie werden beim Erkennen bevorzugt und im Transkript richtig geschrieben.
+      Das macht die Erkennung langsamer: etwa 50 % mehr Rechenzeit mit tdt-int8 und
+      20-30 % mit parakeet-v3-int8 (auf einem PC gemessen, nicht auf einem Pi). Wenn Antworten
+      zu langsam kommen, ausschalten; damit entfallen auch die Korrekturen für englische Befehle.
   debug_recordings:
     name: Aufnahmen zur Fehlersuche behalten
     description: >-
