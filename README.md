@@ -10,21 +10,25 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere a manylinux wheel 
 
 ## What it does
 
-- Batch transcription of one utterance per Wyoming request (no partial transcripts; HA
-  Assist already does VAD, so this is the right shape).
+- Batch transcription of one utterance per Wyoming request (streaming models transcribe while
+  you speak), with voice activity detection in the add-on by default so the transcript comes
+  back as soon as you stop talking.
 - Default: Parakeet TDT-CTC 110M, English, punctuation and capitalisation.
 - Multilingual options: Parakeet TDT 0.6B v3 (25 European languages, detects the language
   itself) and Canary 180M Flash (English, German, Spanish, French; uses the pipeline's
   language) and Cohere Transcribe 2.0 Nano (14 languages; uses the pipeline's language).
-- Downloads and SHA-256-verifies its model on first start, then never touches the network.
+- Downloads and SHA-256-verifies its model on first start, then never touches the network
+  while running.
 - Voice activity detection (Silero VAD, on by default, switchable) inside the service: sends Wyoming
   `voice-started` / `voice-stopped` and answers as soon as you stop talking, with a
-  configurable silence length.
+  configurable silence length. Silence before and after the speech is trimmed before
+  decoding, and digital silence is skipped.
 - Optional voice lock: learns your voice from your next few commands, then ignores
   other voices.
 - Per-command diagnostics: `stream:` (arrival rate, gaps) and `level:` (SNR, noise floor,
-  clipping) log lines with actionable warnings, plus an optional WAV recorder
-  (`debug_recordings`) that you browse in the Home Assistant sidebar panel.
+  clipping, digital-silence share) log lines with actionable warnings, plus an optional WAV
+  recorder (`debug_recordings`) that you browse and play in the Home Assistant sidebar panel
+  (including iOS Safari). The same page shows the startup/service status.
 - Serialises decodes behind one lock so two satellites cannot thrash four Pi cores.
 
 ## Performance
@@ -46,8 +50,8 @@ Spanish and French test clips all transcribed correctly:
 | `cohere-nano-int8` | 14 languages | 518 MB | ~600 MB | ~4x slower; uses the pipeline language |
 | `nemotron-int8` | en, streaming | 464 MB | ~950 MB | ~17x compute; not for a Pi 4 |
 
-Targets on a Pi 4: RSS < 500 MB, cold start < 15 s, RTF ≤ 0.35. Run `scripts/bench.py`
-on the Pi to get the real numbers.
+Design targets for a Pi 4 (not measured here; run `scripts/bench.py` on the Pi): RSS < 500 MB,
+cold start < 15 s, RTF ≤ 0.35. `scripts/bench.py` produces the real numbers.
 
 ## Install as a Home Assistant add-on
 
@@ -73,7 +77,7 @@ docker run --rm -p 127.0.0.1:10300:10300 -v "$PWD/data:/data" wyoming-parakeet:l
 ## Develop
 
 ```bash
-~/.local/bin/python3.11 -m venv .venv
+python3.11 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/python -m pytest -m "not integration" -q     # unit tests, no model needed
 .venv/bin/python -m pytest -m integration -q           # needs .cache/models

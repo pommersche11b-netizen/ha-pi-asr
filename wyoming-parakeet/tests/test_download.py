@@ -74,12 +74,65 @@ def test_idempotent_skip_never_touches_network(
     target = model_dir / "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8"
     target.mkdir(parents=True)
     (target / "tokens.txt").write_text("a 0\n")
+    (target / "encoder.int8.onnx").write_bytes(b"\x00" * 8)
 
     def _boom(*args, **kwargs):
         raise AssertionError("network must not be used when the model is present")
 
     monkeypatch.setattr(download.urllib.request, "urlopen", _boom)
     assert ensure_model(model_dir, "tdt-int8") == target
+
+
+def test_archive_without_a_nonempty_onnx_is_not_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = tmp_path / "m.tar.bz2"
+    top = "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8"
+    data = _make_archive(
+        archive,
+        members={
+            "tokens.txt": b"a 0\n",
+            "encoder.int8.onnx": b"\x00" * 8,
+        },
+        top=top,
+    )
+    model_dir = tmp_path / "models"
+    target = model_dir / "fake-model-dir"
+    target.mkdir(parents=True)
+    (target / "tokens.txt").write_text("a 0\n")
+    (target / "encoder.int8.onnx").write_bytes(b"")  # truncated leftovers
+    _fake_variant(tmp_path, monkeypatch, data)
+    _serve(monkeypatch, data)
+
+    assert ensure_model(model_dir, "tdt-int8") == target
+    assert (target / "encoder.int8.onnx").stat().st_size == 8
+
+
+def test_tokens_only_archive_is_not_ready(tmp_path: Path) -> None:
+    target = tmp_path / "m"
+    target.mkdir()
+    (target / "tokens.txt").write_text("a 0\n")
+    (target / "other.txt").write_text("x")
+    assert not download._is_ready(target)
+
+
+def test_stale_staging_is_pruned_even_when_model_is_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = tmp_path / "models"
+    target = model_dir / "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8"
+    target.mkdir(parents=True)
+    (target / "tokens.txt").write_text("a 0\n")
+    (target / "encoder.int8.onnx").write_bytes(b"\x00" * 8)
+    for leftover in (".vad-dead", ".speaker-dead", ".files-dead", ".download-dead"):
+        (model_dir / leftover).write_bytes(b"x")
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("model is ready; no download expected")
+
+    monkeypatch.setattr(download.urllib.request, "urlopen", _boom)
+    assert ensure_model(model_dir, "tdt-int8") == target
+    assert not [p for p in model_dir.iterdir() if p.name.startswith(".")]
 
 
 def test_hash_mismatch_is_rejected_and_cleans_up(
@@ -451,6 +504,8 @@ def test_stale_staging_directories_are_pruned(
     (model_dir / ".files-dead").mkdir()
     (model_dir / ".files-dead" / "x").write_bytes(b"x")
     (model_dir / ".download-dead.tar.bz2").write_bytes(b"x")
+    (model_dir / ".vad-dead").write_bytes(b"x")
+    (model_dir / ".speaker-dead").write_bytes(b"x")
     _cohere_variant(monkeypatch, _COHERE_FILES)
     _serve_files(monkeypatch, _COHERE_FILES)
 

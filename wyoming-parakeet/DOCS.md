@@ -10,13 +10,13 @@ on the CPU through sherpa-onnx and speaks the **Wyoming** protocol, exactly like
 |---|---|---|---|
 | `variant` | see [Models](#models) | `tdt-int8` | Which model to run. |
 | `clean_transcript` | bool | `true` | Only for `cohere-nano-int8`: leave out fillers such as "uh" (Cohere's *clean* mode). Off keeps them (*verbatim*). Repeated words stay either way. Other models ignore it. |
-| `num_threads` | int 1–4 | `4` | sherpa-onnx CPU threads. Use 4 on a Pi 4; lower it if Home Assistant gets starved. |
-| `max_seconds` | int 5–120 | `30` | Longest accepted utterance, counted in **audio** seconds. At 0.2x real time a 30 s cap is 150 s of wall time. When it is reached, what arrived is transcribed. |
+| `num_threads` | int 1–16 | `4` | sherpa-onnx CPU threads. 4 is right for a Pi 4; lower it if Home Assistant gets starved. |
+| `max_seconds` | int 5–300 | `30` | Longest accepted utterance, counted in **audio** seconds. At 0.2x real time a 30 s cap is 150 s of wall time. When it is reached, what arrived is transcribed. |
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
-| `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. |
-| `vad_threshold` | float 0.1–0.95 | `0.5` | With `vad` on: how sure Silero must be that someone is speaking. Raise it for a noisy or hissy microphone. |
+| `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. Raise to about 1.0 if commands get cut off in pauses. |
+| `vad_threshold` | float 0.1–0.95 | `0.5` | With `vad` on: how sure Silero must be that someone is speaking. Raise it for a noisy or hissy microphone. Values above about 0.6 can miss soft words and cut commands off. |
 | `slow_client` | bool | `false` | With `vad` on: enable fallback limits only for streams detected as slow. |
-| `slow_client_seconds` | int 1–120 | `3` | For a detected slow stream, transcribe after this many received audio seconds or this many wall seconds without a chunk. Longer commands may be cut short. |
+| `slow_client_seconds` | int 1–120 | `3` | Only while a stream is slow: transcribe after this many received audio seconds or this many wall seconds without a chunk. Longer commands may be cut short. |
 | `voice_lock` | bool | `false` | Only transcribe your voice. See [Voice lock](#voice-lock). |
 | `voice_lock_samples` | int 1–20 | `3` | How many of your next commands are used to learn your voice. |
 | `voice_lock_threshold` | float 0.05–0.95 | `0.5` | Minimum similarity to your voice. Higher is stricter. |
@@ -90,10 +90,14 @@ With `vad: true` the add-on does it instead, with Silero VAD:
 - After `vad_silence_seconds` of silence it transcribes and returns the text right away. Like
   Home Assistant's own detection, a command lasts at least one second, so a short pause right
   after the first word does not cut it off.
+- If a stream sends no audio for 10 seconds (from the client or the network), it is
+  answered with what arrived, so a stuck connection does not hold a satellite. With `slow_client` on, a slow stream also uses `slow_client_seconds` while it
+  is slow.
+- A slow stream in which no speech was detected is decoded once 10 seconds of wall time
+  have passed and at least 2 seconds of audio arrived, rather than waiting longer for
+  audio that may still contain quiet speech.
 - If nobody starts speaking within 8 seconds of *audio*, it returns an empty result. Only audio
   that has arrived is counted, so a slow upload can never cut speech that is still in flight.
-  (With `slow_client` on, a stream detected as slow is transcribed earlier if `slow_client_seconds`
-  is below 8.)
 - A satellite's *Finished speaking detection* setting, if Home Assistant passes it on, overrides
   the silence length: *relaxed* = 1.25 s, *aggressive* = 0.25 s, *default* = your
   `vad_silence_seconds`.
@@ -102,18 +106,26 @@ With `vad: true` the add-on does it instead, with Silero VAD:
 `vad_threshold`. A whisper, a voice from across the room, or a muffled `mhm` can stay under it
 for the whole command: no `voice-started` is sent, and the audio-time no-speech deadline above
 ends the command with an empty result. That is a detection limit, not a timeout to tune around.
-Lowering `vad_threshold` makes it hear more, but also more of the room. The `level:` line in the
+Lowering `vad_threshold` makes it hear more, but also more of the room; raising it above about
+0.6 can miss soft words and cut commands off. The `level:` line in the
 log shows what the microphone actually delivered, so compare it with the threshold before
-changing anything. Nothing in this add-on can tell that a stream contains speech that never
-crossed the threshold; with `slow_client` on, a detected slow stream is still transcribed once
-`slow_client_seconds` is reached (if that comes before the 8 second no-speech deadline),
-whether or not speech was heard.
+changing anything.
 
-`slow_client` (default `false`) requires `vad` and measures delivery per command. Once a
-stream is detected below `0.5x` real time, `slow_client_seconds` (default 3) sets both a
-limit on received audio seconds and a wall-clock gap between chunks. Either ends the command
-and transcribes what arrived. Detection takes time, so the audio limit can be exceeded before
-the stream is identified as slow; short streams might never be identified.
+`slow_client` (default `false`) requires `vad` and measures delivery per command. A stream is
+detected as slow below `0.5x` real time and stays slow until it recovers to `0.7x` or faster;
+one isolated stall is not counted as throttling. While a stream is slow, `slow_client_seconds`
+(default 3) sets both a limit on received audio seconds and a wall-clock gap between chunks.
+Either ends the command and transcribes what arrived. Detection takes time, so the audio limit
+can be exceeded before the stream is identified as slow; short streams might never be
+identified.
+
+**Silence trimming.** When the VAD detected a stop, the batch decode gets only the speech part
+with a short margin before and after it, so less audio has to be decoded. A soft word is kept
+even if it scored below the threshold, and at least one second is always decoded. The
+diagnosis, recording and voice-lock check still use the full buffer. Streaming models and
+streams without VAD are not trimmed. When it trims, the transcript log adds `decoded X.Xs`.
+A stream with no VAD-detected speech whose loudest frame is below -70 dBFS is not decoded at
+all: the outcome is `silence` and the transcript is empty.
 
 These fallbacks are not silence detection and cannot speed up delivery. They can cut off a
 long command or one delayed by a network stall; increase the setting if that happens. The
@@ -173,8 +185,12 @@ The first start, and every change of `variant`, downloads and unpacks the model 
 `/data/models`. Later starts reuse it and take seconds. While that runs, the add-on is not
 listening yet: the Wyoming integration shows *"Failed setup, will retry"* and the
 `parakeet-onnx` entity shows *"no longer being provided"*. Both clear by themselves when
-the model is ready. Don't restart the add-on or delete anything in the meantime;
-a restart starts the download again.
+the model is ready. **Open Web UI** already works during the download and shows the current
+phase (for example `preparing model tdt-int8`) plus version, model variant and VAD settings.
+The Supervisor watchdog uses `/health`, which stays fine during the download and only asks
+the Supervisor to restart the add-on if the running service stops responding later.
+Don't restart the add-on or delete anything in the meantime; a restart starts the download
+again.
 
 Measured on a Raspberry Pi 4 (about 1.5 MB/s download):
 
@@ -202,10 +218,9 @@ How to read it:
 - **"now" speed drops to near 0** for a minute or more: the network stalled. A download
   that gets no data for 60 s fails with an error in the log, and Home Assistant restarts the
   add-on, which starts the download again.
-- **"waiting for the model to load before announcing to Home Assistant"** every minute is
-  normal during a long download. The add-on announces itself as soon as it listens.
 - **`listening on …`** means it is ready. Home Assistant reconnects within a minute; reload
-  the Wyoming integration if you don't want to wait.
+  the Wyoming integration if you don't want to wait. The discovery record is posted once
+  the listener is up; failures are logged once and never fatal.
 
 ## Port
 
@@ -236,10 +251,12 @@ a copy is also in the image at `/app/THIRD_PARTY_NOTICES.md`.
 
 ## Discovery
 
-When the supervisor token is available the add-on posts a Wyoming discovery record
-(`tcp://<container-hostname>:10300`) so Home Assistant offers it automatically. If that
-post fails it is logged and ignored: add the integration manually with your HA host and
-port 10300.
+Discovery is posted by the service itself once its Wyoming listener accepts connections
+(so it also works after a long first download) and needs `SUPERVISOR_TOKEN`; without the
+token one info line is logged and nothing is posted. The POST goes to
+`http://supervisor/discovery` with up to 5 attempts and backoff; it uses a 10 s timeout and
+is never fatal. Success or final failure is logged once, and the token is never logged. If
+it fails, add the integration manually with your HA host and port 10300.
 
 ## Reading the log
 
@@ -255,17 +272,25 @@ transcript (2.8s audio in 2.9s wall, 0.97x, decode 410 ms, RTF 0.15, pipeline la
 - **stream**: audio length, how long it took to arrive, the number of chunks and the
   longest pause between two of them.
 - **level**: loudness of the speech and of the room noise, their difference (SNR), the
-  share of clipped samples and the DC offset. See
+  share of clipped samples and the DC offset. If more than about 10% of frames are
+  exactly zero (a noise gate or a muted microphone), it says so, e.g.
+  `level: speech -24 dBFS, noise floor n/a, SNR n/a, clipped 0.0%, DC offset 0.001, 42% digital silence (noise gate?)`.
+  The noise floor cannot be measured then, because the device removed it. Very quiet audio is floored
+  at -96 dBFS instead of reporting impossible -200 dBFS values. See
   [Diagnosing a device that works badly](#diagnosing-a-device-that-works-badly).
 - **audio in … wall, …x**: length of the command after voice activity detection cut it,
   how long it took the device to upload, and those two as a factor. `0.15x` means one
   second of speech took about 6.7 s to arrive; a healthy device is near `1.0x`.
-- **decode**: time spent transcribing. **RTF** is decode time divided by audio length:
+- **decode**: time spent transcribing. When silence was trimmed before the batch decode,
+  the line adds `, decoded X.Xs` for the trimmed length that was actually decoded.
+  **RTF** is decode time divided by the full audio length:
   0.15 means a 2.8 s command took 0.42 s.
 - **pipeline language**: the language set on the Assist pipeline. `parakeet-v3-int8`
   detects the spoken language itself, so `en` here does not mean German was heard as
   English. `canary-int8` uses this language, and the English-only models ignore it.
 - **voice**: with the voice lock on, the similarity score and how long the check took.
+- **outcome**: the recording sidecar and the page show `ok`, `empty`, `rejected`,
+  `no_speech` or `silence`, so a missing transcript can be explained later.
 
 `max_seconds` counts **audio** seconds, not wall time. A `max_seconds: 30` cap on a
 device uploading at `0.2x` is 150 s of wall time, which is why that cap now transcribes
@@ -278,13 +303,13 @@ one warning per finding. The warning names the cause and what to try:
 
 | Warning | What it means | What to do |
 |---|---|---|
-| `audio arrived at 0.30x real time` | The device uploaded its recording slower than it was recorded. The command was still decoded, but late. | Update the Home Assistant Companion App (or the satellite firmware) on that device. Compare it with another trigger: if the wake word is slow too, it is the device; if only the mic button is slow, it is the app's upload path. |
+| `the device or network delivers audio slower than it is recorded (0.30x real time …)` | The device or network delivers audio slower than it is recorded. The command was still decoded, but late. | Update the Home Assistant Companion App (or the satellite firmware) on that device. Compare it with another trigger: if the wake word is slow too, it is the device; if only the mic button is slow, it is the app's upload path. |
 | `low signal-to-noise ratio (11 dB)` / `high noise floor (-38 dBFS)` | Hiss, hum or room noise is as loud as the voice. Silero VAD hears speech all the time, so commands end late or the transcript is garbage. | Raise `vad_threshold` (0.6–0.7), move the device closer to where you speak, or, in a browser client, switch on noise suppression. |
 | `N% of samples clipped` | The microphone preamp is overdriven; peaks are flattened and the words are distorted. | Lower the microphone gain on that device. |
 | `DC offset 0.043` | A constant bias in the samples, typical of a faulty capture path. | Usually a hardware or driver bug on the satellite; nothing in this add-on can fix it. |
 | `2.4s gap between audio chunks` | The client stopped sending mid-command. | Wi-Fi coverage at that spot, or a device that went to sleep. Check the router before the add-on. |
 | `quiet speech (-47 dBFS)` | The voice is far below the noise the VAD reacts to. | Speak closer, or raise the microphone gain. |
-| `no audible speech (-200 dBFS)` | The recording holds no signal at all. | Nothing to transcribe: the client sent silence, or the microphone is muted. |
+| `no audible speech (-96 dBFS)` | The recording holds no signal at all (or every frame is digital zero). | Nothing to transcribe: the client sent silence, a noise gate/suppressor is active, or the microphone is muted. |
 
 ### Comparing two devices
 
@@ -292,11 +317,17 @@ Wyoming does not tell the add-on which device spoke, so match recordings by time
 
 1. Set `debug_recordings: 20` and restart the add-on.
 2. Say the same phrase on device A, then on device B.
-3. Open **Open Web UI** (sidebar panel *Parakeet*) and play the two files, or click
-   *Download all (zip)*. They are also in `/share/parakeet-debug` (via the Samba or SSH
+3. Open the page (**Open Web UI**, sidebar panel *Parakeet*; it also shows the service
+   status while the model is still loading). Play the files directly in the browser,
+   including on iPhone/iPad (Safari gets HTTP Range requests so the audio player works), or
+   click *Download all (zip)*. They are also in `/share/parakeet-debug` (via the Samba or SSH
    add-on).
 4. Compare `level:` and `stream:` in the table next to each player: the device with the
    lower SNR, the higher noise floor or the slower arrival is the culprit.
+
+If `debug_recordings` is 0 the page hides the table and the download/delete buttons and
+explains how to turn recordings on (*Configuration → Keep recordings for troubleshooting →
+restart*).
 
 **Privacy:** the recordings are raw room audio, including what was said around the
 command. Set `debug_recordings` back to `0` when you are done: the add-on deletes all
@@ -304,21 +335,46 @@ files at the next start. Deleting them in the web page empties the folder immedi
 
 ## Troubleshooting
 
+### Commands are cut off or come back empty
+
+Try these in order, changing one thing at a time:
+
+1. Look at the `stream:` and `level:` lines (or the recording outcome) to see whether the
+   command was cut short, had no speech detected (`no_speech`), was very quiet/digital
+   silence (`silence`), or was rejected by the voice lock (`rejected`).
+2. Raise `vad_silence_seconds` to about 1.0 if the transcript stops mid-sentence after a
+   pause.
+3. Lower `vad_threshold` (toward 0.4–0.5) if soft words or whole quiet commands were missed;
+   values above about 0.6 can miss soft words and cut commands off.
+4. Turn off `slow_client` (or raise `slow_client_seconds`) if a slow network or device is
+   cutting commands short. It only applies while a stream is slow; a healthy stream is
+   unaffected by it.
+5. If the log shows a slow upload (`0.15x` etc.) or long gaps, check Wi-Fi and the device,
+   and turn off any aggressive noise suppression.
+6. If only your own voice never works with `voice_lock` on, lower `voice_lock_threshold` or
+   re-learn your voice with `voice_lock_reset`.
+
+Other entries:
+
 - **"Wyoming Protocol" shows no `parakeet-onnx`**: check the log tab for the model
   download; the service only announces itself after the model loads. Then add the
   integration manually (host = HA host IP, port 10300).
 - **First command is slow, later ones fast**: expected once; the add-on decodes one second
   of silence at startup to warm the ONNX graph.
-- **Empty transcripts**: the audio was empty, the audio width was not 16-bit PCM, the decode
-  failed (see the log), or the voice lock rejected the speaker. Hitting `max_seconds` no
-  longer gives an empty transcript: what arrived is decoded. Empty audio always returns an
-  empty transcript, which Assist treats as "nothing heard".
+- **Empty transcripts**: the audio was empty, the audio width or format was invalid, the
+  decode failed (see the log), the voice lock rejected the speaker, or the stream was
+  digital silence. Hitting `max_seconds` no longer gives an empty transcript: what arrived
+  is decoded. An empty result is logged with its outcome (`no_speech`, `silence`,
+  `rejected`).
 - **Out of memory on a Pi with 1 GB**: use `variant: ctc-int8` and `num_threads: 2`.
   `parakeet-v3-int8` needs about 1 GB on its own; use a 4 GB Pi or `canary-int8`.
 - **Wrong language**: `tdt-*` and `ctc-*` are English-only. Use `parakeet-v3-int8`,
   `canary-int8` or `cohere-nano-int8`, then reload the integration (see [Models](#models)).
-- **Commands get cut off mid-sentence with `vad` on**: raise `vad_silence_seconds` (try 1.0).
+- **Commands get cut off mid-sentence with `vad` on**: raise `vad_silence_seconds` (try 1.0);
+  see [Commands are cut off or come back empty](#commands-are-cut-off-or-come-back-empty).
 - **Waits too long after you stop talking with `vad` on**: lower `vad_silence_seconds`.
+- **Web page says "status: preparing model …"**: the model is still downloading; the page
+  stays available, and the add-on announces itself to Home Assistant once it is ready.
 - **`parakeet-onnx` missing from a non-English pipeline**: the integration still has the
   old language list; reload it.
 - **"Cannot start app … because port 10300 is already in use"** (often right after an

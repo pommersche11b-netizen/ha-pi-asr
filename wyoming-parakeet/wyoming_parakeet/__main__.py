@@ -6,7 +6,9 @@ import argparse
 import asyncio
 import functools
 import logging
+import signal
 import sys
+import threading
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -14,9 +16,11 @@ import numpy as np
 from wyoming.server import AsyncTcpServer
 
 from . import __version__
+from .discovery import announce
 from .handler import ParakeetAsrHandler
 from .protocols import Transcriber
 from .recordings import Recorder, serve_web
+from .status import HEARTBEAT_SECONDS, Status
 from .vad import VadPool
 from .voicelock import (
     DEFAULT_SAMPLES,
@@ -184,6 +188,26 @@ def warm_up(transcriber: Transcriber) -> None:
     _LOGGER.debug("warm-up decode finished")
 
 
+def _exit_on_sigterm() -> None:
+    """Stop at once when Home Assistant stops the add-on during a download.
+
+    We run as PID 1, for which the kernel ignores SIGTERM without a handler; the
+    Wyoming server installs its own once it runs.
+    """
+
+    def stop(_signum, _frame) -> None:
+        raise SystemExit(0)
+
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, stop)
+
+
+async def _heartbeat(status: Status) -> None:
+    while True:
+        status.beat()
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+
+
 async def serve(
     uri: str,
     transcriber: Transcriber,
@@ -197,8 +221,12 @@ async def serve(
     recorder: Recorder | None = None,
     slow_client: bool = False,
     slow_client_seconds: float = 3.0,
+    status: Status | None = None,
 ) -> None:
     host, port = _split_uri(uri)
+    if status is None:
+        status = Status(version=version, variant=variant, vad=_vad_state(vad_pool))
+        status.set_phase("ready")
     lock = lock if lock is not None else asyncio.Lock()
     handler_factory = functools.partial(
         ParakeetAsrHandler,
@@ -221,13 +249,28 @@ async def serve(
         _vad_state(vad_pool),
         _lock_state(voice_lock),
     )
-    await server.run(handler_factory)
+    beat = asyncio.create_task(_heartbeat(status))
+    discovery = asyncio.create_task(announce(host, port))
+    try:
+        await server.run(handler_factory)
+    finally:
+        beat.cancel()
+        discovery.cancel()
+        await asyncio.gather(beat, discovery, return_exceptions=True)
 
 
 def _vad_state(pool: VadPool | None) -> str:
     if pool is None:
         return "off"
     return f"on, {pool.silence_seconds:g}s silence, threshold {pool.threshold:g}"
+
+
+def _vad_args_state(args: argparse.Namespace) -> str:
+    if not args.vad:
+        return "off"
+    return (
+        f"on, {args.vad_silence_seconds:g}s silence, threshold {args.vad_threshold:g}"
+    )
 
 
 def _lock_state(lock: VoiceLock | None) -> str:
@@ -265,6 +308,14 @@ def main(argv: list[str] | None = None) -> int:
         _LOGGER.error("--slow-client-seconds must be between 1 and 120")
         return 2
 
+    if not 1 <= args.num_threads <= 16:
+        _LOGGER.error("--num-threads must be between 1 and 16")
+        return 2
+
+    if not 5 <= args.max_seconds <= 300:
+        _LOGGER.error("--max-seconds must be between 5 and 300")
+        return 2
+
     if args.slow_client and not args.vad:
         _LOGGER.warning(
             "--slow-client has no effect without --vad; enable voice activity "
@@ -284,6 +335,38 @@ def main(argv: list[str] | None = None) -> int:
     vad_pool: VadPool | None = None
     voice_lock: VoiceLock | None = None
     recorder: Recorder | None = None
+    status = Status(
+        version=__version__, variant=args.variant, vad=_vad_args_state(args)
+    )
+
+    if args.debug_recordings > 0 or args.web_port > 0:
+        try:
+            recorder = Recorder(Path(args.debug_dir), args.debug_recordings)
+        except OSError:
+            _LOGGER.exception(
+                "cannot use debug directory %s; continuing without recordings",
+                args.debug_dir,
+            )
+    if recorder is not None:
+        _LOGGER.info(
+            "recordings: %s",
+            f"keeping the last {recorder.keep} in {recorder.directory}"
+            if recorder.keep > 0
+            else f"off, {recorder.directory} is empty",
+        )
+    if args.web_port > 0:
+        # Started before the model download so "Open Web UI" shows the status
+        # page instead of a 502 while the model is fetched.
+        try:
+            serve_web(recorder, args.web_port, status)
+        except OSError:
+            _LOGGER.exception(
+                "cannot serve the recordings page on port %d; continuing",
+                args.web_port,
+            )
+
+    _exit_on_sigterm()
+    status.set_phase(f"preparing model {args.variant}")
     try:
         path = ensure_model(args.model_dir, args.variant, allow_download=args.download)
         transcriber = load_recognizer(
@@ -314,40 +397,16 @@ def main(argv: list[str] | None = None) -> int:
             if args.voice_lock_reset:
                 voice_lock.reset()
     except Exception:  # noqa: BLE001 - model problems are fatal; HA restarts the add-on
+        status.set_phase("failed")
         _LOGGER.exception("failed to prepare %s recognizer", args.variant)
         return 1
-
-    if args.debug_recordings > 0 or args.web_port > 0:
-        try:
-            recorder = Recorder(Path(args.debug_dir), args.debug_recordings)
-        except OSError:
-            _LOGGER.exception(
-                "cannot use debug directory %s; continuing without recordings",
-                args.debug_dir,
-            )
-    if recorder is not None:
-        _LOGGER.info(
-            "recordings: %s",
-            f"keeping the last {recorder.keep} in {recorder.directory}"
-            if recorder.keep > 0
-            else f"off, {recorder.directory} is empty",
-        )
-    if args.web_port > 0:
-        if recorder is not None:
-            try:
-                serve_web(recorder, args.web_port)
-            except OSError:
-                _LOGGER.exception(
-                    "cannot serve the recordings page on port %d; continuing",
-                    args.web_port,
-                )
-        else:
-            _LOGGER.error("recordings page needs a debug directory; not starting it")
 
     try:
         warm_up(transcriber)
     except Exception:  # noqa: BLE001 - a failed warm-up is not fatal
         _LOGGER.exception("warm-up decode failed; continuing")
+
+    status.set_phase("ready")
 
     try:
         asyncio.run(
@@ -361,6 +420,7 @@ def main(argv: list[str] | None = None) -> int:
                 recorder=recorder,
                 slow_client=args.slow_client,
                 slow_client_seconds=args.slow_client_seconds,
+                status=status,
             )
         )
     except KeyboardInterrupt:

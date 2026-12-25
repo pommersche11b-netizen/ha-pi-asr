@@ -143,6 +143,26 @@ def check(config_path: Path) -> list[str]:
     if "image" in config:
         errors.append("image: must not be set in v0.1 (HA builds locally)")
 
+    for lang in ("en", "de"):
+        translation = config_path.parent / "translations" / f"{lang}.yaml"
+        if not translation.is_file():
+            errors.append(f"missing translation file: {translation.name}")
+            continue
+        try:
+            text = yaml.safe_load(translation.read_text()) or {}
+        except yaml.YAMLError as err:
+            errors.append(f"translations/{lang}.yaml is not valid YAML: {err}")
+            continue
+        entries = text.get("configuration") if isinstance(text, dict) else None
+        if not isinstance(entries, dict):
+            errors.append(f"translations/{lang}.yaml has no configuration mapping")
+            continue
+        for key in options:
+            if key not in entries:
+                errors.append(f"option {key!r} lacks a translation in {lang}.yaml")
+            elif not isinstance(entries[key], dict) or not entries[key].get("name"):
+                errors.append(f"option {key!r} has no name in {lang}.yaml")
+
     if (config_path.parent / "Dockerfile").is_file() is False:
         errors.append("Dockerfile missing next to config.yaml")
 

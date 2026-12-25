@@ -1,0 +1,89 @@
+"""Add-on packaging: versions agree, option order, translations, watchdog."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+from wyoming_parakeet import __version__
+from wyoming_parakeet.recordings import RECORDINGS_OPTION
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _toml_version(path: Path) -> str:
+    for line in path.read_text().splitlines():
+        if line.startswith("version"):
+            return line.split('"')[1]
+    raise AssertionError("no version in pyproject.toml")
+
+
+def test_version_agrees_across_config_module_and_pyproject() -> None:
+    config = yaml.safe_load((_ROOT / "config.yaml").read_text())
+    assert config["version"] == "0.8.0"
+    assert __version__ == "0.8.0"
+    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.8.0"
+
+
+def test_config_option_order_schema_ports_and_watchdog() -> None:
+    config = yaml.safe_load((_ROOT / "config.yaml").read_text())
+    assert list(config["options"]) == [
+        "variant",
+        "num_threads",
+        "max_seconds",
+        "vad",
+        "vad_silence_seconds",
+        "vad_threshold",
+        "slow_client",
+        "slow_client_seconds",
+        "voice_lock",
+        "voice_lock_samples",
+        "voice_lock_threshold",
+        "voice_lock_reset",
+        "clean_transcript",
+        "debug_recordings",
+        "log_level",
+    ]
+    assert list(config["schema"]) == list(config["options"])
+    assert config["schema"]["num_threads"] == "int(1,16)"
+    assert config["schema"]["max_seconds"] == "int(5,300)"
+    assert config["ports"] == {"10300/tcp": 10300}
+    assert config["ports_description"]["10300/tcp"]
+    assert config["watchdog"] == "http://[HOST]:[PORT:8099]/health"
+
+
+def test_translations_cover_every_option_and_stay_equal() -> None:
+    config = yaml.safe_load((_ROOT / "config.yaml").read_text())
+    translations = {
+        lang: yaml.safe_load((_ROOT / "translations" / f"{lang}.yaml").read_text())[
+            "configuration"
+        ]
+        for lang in ("en", "de")
+    }
+    assert set(translations["en"]) == set(translations["de"])
+    assert set(translations["en"]) == set(config["options"])
+    for lang, entries in translations.items():
+        for option, entry in entries.items():
+            assert entry.get("name"), (lang, option)
+            assert entry.get("description"), (lang, option)
+
+
+def test_translations_spell_out_the_tricky_options() -> None:
+    en = yaml.safe_load((_ROOT / "translations" / "en.yaml").read_text())
+    de = yaml.safe_load((_ROOT / "translations" / "de.yaml").read_text())
+    assert en["configuration"]["debug_recordings"]["name"] == RECORDINGS_OPTION
+    assert "0.6" in en["configuration"]["vad_threshold"]["description"]
+    assert "1.0" in en["configuration"]["vad_silence_seconds"]["description"]
+    assert "slow" in en["configuration"]["slow_client_seconds"]["description"]
+    assert "Protokoll" in de["configuration"]["log_level"]["description"]
+    assert (
+        "Benutzeroberfläche öffnen"
+        in (de["configuration"]["debug_recordings"]["description"])
+    )
+
+
+def test_no_unpinned_pip_upgrade_and_no_curl_in_dockerfile() -> None:
+    dockerfile = (_ROOT / "Dockerfile").read_text()
+    assert "--upgrade pip" not in dockerfile
+    assert "curl" not in dockerfile

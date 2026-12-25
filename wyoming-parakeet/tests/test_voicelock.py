@@ -53,6 +53,43 @@ def test_profile_survives_restart_and_reset_deletes_it(tmp_path: Path) -> None:
     assert not (tmp_path / "profile.json").exists()
 
 
+def test_empty_embedding_is_unverifiable_not_usable(
+    tmp_path: Path,
+) -> None:
+    lock = VoiceLock(
+        tmp_path / "profile.json",
+        samples=1,
+        threshold=0.5,
+        embed=lambda audio, rate: [],
+    )
+    assert lock.embed(ME, 16000) is None
+    embedding = lock.embed(ME, 16000)
+    assert embedding is None
+    assert not lock.enrol(lock.embed(ME, 16000), seconds=2.0)
+    assert not lock.enrolled
+
+
+def test_save_failure_keeps_the_sample_in_memory(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch
+) -> None:
+    lock = _lock(tmp_path, samples=2)
+
+    def fail() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(lock, "_save", fail)
+    with caplog.at_level(logging.ERROR):
+        first = lock.embed(ME, 16000)
+        second = lock.embed(ME_AGAIN, 16000)
+        assert first is not None and second is not None
+        assert lock.enrol(first, seconds=2.0)
+        assert lock.enrol(second, seconds=2.0)
+
+    assert lock.enrolled
+    assert lock.enrolled_count == 2
+    assert "could not save voice profile" in caplog.text
+
+
 def test_profile_from_other_model_is_ignored(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

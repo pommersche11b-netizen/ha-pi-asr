@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 
 import numpy as np
 import pytest
@@ -51,9 +52,15 @@ def _handler(transcriber: FakeTranscriber | None = None, **kwargs) -> Recorder:
     return Recorder(object(), object(), transcriber or FakeTranscriber(), **kwargs)
 
 
-def _pcm(seconds: float, rate: int = 16000, width: int = 2, channels: int = 1) -> bytes:
+def _pcm(
+    seconds: float,
+    rate: int = 16000,
+    width: int = 2,
+    channels: int = 1,
+    amplitude: int = 1000,
+) -> bytes:
     frames = int(seconds * rate) * channels
-    return np.zeros(frames, dtype=np.int16).tobytes() * (width // 2)
+    return np.full(frames, amplitude, dtype=np.int16).tobytes() * (width // 2)
 
 
 def _start(rate: int = 16000, width: int = 2, channels: int = 1) -> Event:
@@ -64,11 +71,37 @@ def _chunk(payload: bytes) -> Event:
     return AudioChunk(audio=payload, rate=16000, width=2, channels=1).event()
 
 
-async def _utterance(handler: ParakeetAsrHandler, seconds: float = 0.5) -> None:
+async def _utterance(
+    handler: ParakeetAsrHandler,
+    seconds: float = 0.5,
+    amplitude: int = 1000,
+) -> None:
     await handler.handle_event(Event("transcribe", {}))
     await handler.handle_event(_start())
-    await handler.handle_event(_chunk(_pcm(seconds)))
+    await handler.handle_event(_chunk(_pcm(seconds, amplitude=amplitude)))
     await handler.handle_event(Event("audio-stop", {}))
+
+
+async def _wait_for_saves(handler: ParakeetAsrHandler) -> None:
+    while handler._saves:
+        await asyncio.gather(*list(handler._saves))
+
+
+async def _wait_for_transcript(handler: ParakeetAsrHandler, timeout: float = 1.0):
+    async with asyncio.timeout(timeout):
+        while not any(event.type == "transcript" for event in handler.sent):
+            await asyncio.sleep(0.005)
+    return [event for event in handler.sent if event.type == "transcript"]
+
+
+class CaptureRecorder:
+    """Records saves in memory instead of writing WAV files."""
+
+    def __init__(self) -> None:
+        self.saved: list[tuple] = []
+
+    def save(self, samples, rate, diagnosis, text, outcome) -> None:
+        self.saved.append((samples, rate, diagnosis, text, outcome))
 
 
 # --------------------------------------------------------------------- info
@@ -243,14 +276,21 @@ async def test_unsupported_width_yields_empty_transcript(caplog) -> None:
     fake = FakeTranscriber()
     handler = _handler(fake)
 
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await handler.handle_event(_start(width=1))
-        await handler.handle_event(_chunk(b"\x00" * 512))
+        # Invalid format answers at once: chunks and audio-stop are ignored.
+        await handler.handle_event(_chunk(_pcm(0.25)))
         await handler.handle_event(Event("audio-stop", {}))
 
-    assert handler.sent[-1].data["text"] == ""
+    events = [event for event in handler.sent if event.type == "transcript"]
+    assert len(events) == 1
+    assert events[0].data["text"] == ""
     assert fake.calls == []
-    assert any("cannot convert PCM" in record.message for record in caplog.records)
+    assert any("width=1" in record.message for record in caplog.records)
+
+    # The connection survives and the next command works.
+    await _utterance(handler, seconds=0.25)
+    assert handler.sent[-1].data["text"] == "hello world"
 
 
 async def test_transcriber_failure_does_not_kill_connection() -> None:
@@ -288,6 +328,7 @@ async def test_recorder_saves_one_wav_with_the_outcome(tmp_path) -> None:
     handler = _handler(FakeTranscriber("hello world"), recorder=recorder)
 
     await _utterance(handler, seconds=1.0)
+    await _wait_for_saves(handler)
 
     files = recorder.files()
     assert len(files) == 1
@@ -317,6 +358,7 @@ async def test_recorder_marks_a_voice_lock_rejection(tmp_path) -> None:
     handler = _handler(fake, voice_lock=lock, recorder=recorder)
 
     await _utterance(handler, seconds=1.5)
+    await _wait_for_saves(handler)
 
     assert handler.sent[-1].data["text"] == ""
     assert fake.calls == []
@@ -456,7 +498,7 @@ async def test_cap_crossing_chunk_reaches_the_streaming_recognizer() -> None:
     await handler.handle_event(_chunk(_pcm(0.064)))  # ignored
     await handler.handle_event(Event("audio-stop", {}))
 
-    assert fake.fed == [1024, 576]  # 1024 + the 576 samples inside the cap
+    assert fake.fed == [1600]  # batched until audio-stop flushes the leftover
     assert handler.sent[-1].data["text"] == "streamed text"
     assert fake.calls == []  # no batch decode
 
@@ -473,6 +515,343 @@ async def test_streaming_model_is_fed_per_chunk_and_finished_once() -> None:
     await handler.handle_event(Event("audio-stop", {}))
 
     assert handler.sent[-1].data["text"] == "streamed text"
-    assert fake.fed == [1024, 1024, 1024]
+    assert fake.fed == [3072]
     assert fake.finished == 1
     assert fake.calls == []  # no batch decode
+
+
+# --------------------------------------------------------------- audio path A1
+
+
+async def test_idle_guard_ends_a_stream_with_no_audio(caplog) -> None:
+    fake = FakeTranscriber()
+    handler = _handler(fake, vad_pool=None, idle_seconds=0.03)
+
+    with caplog.at_level(logging.INFO):
+        await handler.handle_event(Event("transcribe", {}))
+        await handler.handle_event(_start())
+        transcripts = await _wait_for_transcript(handler)
+
+    assert len(transcripts) == 1
+    assert transcripts[0].data["text"] == ""
+    assert fake.calls == []
+    assert "no audio for" in caplog.text
+    assert "ending the stream with what arrived" in caplog.text
+    assert "from a slow client" not in caplog.text
+    assert handler._delivery is None
+
+
+async def test_idle_guard_decodes_the_audio_that_arrived() -> None:
+    fake = FakeTranscriber("hello world")
+    handler = _handler(fake, vad_pool=None, idle_seconds=0.03)
+
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.064)))
+    transcripts = await _wait_for_transcript(handler)
+
+    assert transcripts[0].data["text"] == "hello world"
+    assert len(fake.calls) == 1
+    assert handler._delivery is None
+
+
+async def test_zero_byte_chunk_is_not_a_sign_of_life() -> None:
+    fake = FakeTranscriber()
+    handler = _handler(fake, vad_pool=None, idle_seconds=0.5)
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.064)))
+
+    seq_before = handler._guard_seq
+    timer_before = handler._delivery
+    assert timer_before is not None
+    await handler.handle_event(_chunk(b""))
+    assert handler._guard_seq == seq_before
+    assert handler._delivery is timer_before
+    await handler.disconnect()
+
+
+async def test_capped_stream_without_vad_waits_for_audio_stop_or_idle_guard() -> None:
+    fake = FakeTranscriber("hello world")
+    handler = _handler(fake, vad_pool=None, max_seconds=0.064, idle_seconds=0.03)
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.064)))  # fills the cap exactly
+    await handler.handle_event(_chunk(_pcm(0.064)))  # no room: capped
+    assert handler._too_long is True
+    assert handler.sent == []  # no VAD means it waits for audio-stop...
+
+    transcripts = await _wait_for_transcript(handler)  # ...but not forever
+    assert transcripts[0].data["text"] == "hello world"
+
+
+# ------------------------------------------------------------------ skip/trim
+
+
+async def test_silence_below_threshold_skips_the_decode(caplog) -> None:
+    fake = FakeTranscriber("must not be reached")
+    recorder = CaptureRecorder()
+    handler = _handler(fake, vad_pool=None, recorder=recorder)
+
+    with caplog.at_level(logging.INFO):
+        await _utterance(handler, seconds=0.25, amplitude=0)
+        await _wait_for_saves(handler)
+
+    assert handler.sent[-1].data["text"] == ""
+    assert fake.calls == []
+    assert recorder.saved[0][4] == "silence"
+    assert "skipping decode" in caplog.text
+
+
+async def test_streaming_sessions_skip_the_silence_check() -> None:
+    fake = FakeStreaming()
+    handler = _handler(fake, vad_pool=None)
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+    for _ in range(3):
+        await handler.handle_event(_chunk(_pcm(0.064, amplitude=0)))
+    await handler.handle_event(Event("audio-stop", {}))
+
+    assert handler.sent[-1].data["text"] == "streamed text"
+    assert fake.fed == [3072]
+
+
+# ------------------------------------------------------------------- saving A9
+
+
+class BlockingRecorder:
+    def __init__(self) -> None:
+        import threading
+
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.calls: list[tuple] = []
+        self.first = True
+
+    def save(self, samples, rate, diagnosis, text, outcome) -> None:
+        block = self.first
+        self.first = False
+        if block:
+            self.entered.set()
+            self.release.wait(timeout=5)
+        self.calls.append((len(samples), text, outcome))
+
+
+async def test_recording_is_saved_after_transcript_and_next_command_runs() -> None:
+    recorder = BlockingRecorder()
+    fake = FakeTranscriber("hello world")
+    handler = _handler(fake, vad_pool=None, recorder=recorder)
+
+    await _utterance(handler, seconds=0.25)
+    assert handler.sent[-1].type == "transcript"
+    assert await asyncio.to_thread(recorder.entered.wait, 2)
+    assert recorder.calls == []
+
+    # The connection can start the next command while the first save blocks.
+    await _utterance(handler, seconds=0.25)
+    assert [e.type for e in handler.sent].count("transcript") == 2
+
+    recorder.release.set()
+    await _wait_for_saves(handler)
+    assert len(recorder.calls) == 2
+
+
+async def test_disconnect_does_not_cancel_a_recording_save() -> None:
+    recorder = BlockingRecorder()
+    handler = _handler(FakeTranscriber("hello world"), vad_pool=None, recorder=recorder)
+
+    await _utterance(handler, seconds=0.25)
+    assert await asyncio.to_thread(recorder.entered.wait, 2)
+    await handler.disconnect()
+    recorder.release.set()
+    await _wait_for_saves(handler)
+
+    assert len(recorder.calls) == 1
+
+
+async def test_recording_is_still_saved_when_the_write_failed() -> None:
+    class FailingWrite(Recorder):
+        async def write_event(self, event: Event) -> None:
+            if event.type == "transcript":
+                raise ConnectionError("client went away")
+            await super().write_event(event)
+
+    recorder = CaptureRecorder()
+    handler = FailingWrite(
+        object(), object(), FakeTranscriber("hello world"), recorder=recorder
+    )
+    with pytest.raises(ConnectionError):
+        await _utterance(handler, seconds=0.25)
+    await _wait_for_saves(handler)
+
+    assert len(recorder.saved) == 1
+    assert recorder.saved[0][3] == "hello world"
+    assert recorder.saved[0][4] == "ok"
+
+
+async def test_recording_save_exception_is_logged(caplog) -> None:
+    class BrokenRecorder(CaptureRecorder):
+        def save(self, samples, rate, diagnosis, text, outcome) -> None:
+            raise RuntimeError("disk gone")
+
+    handler = _handler(
+        FakeTranscriber("hello world"), vad_pool=None, recorder=BrokenRecorder()
+    )
+    with caplog.at_level(logging.ERROR):
+        await _utterance(handler, seconds=0.25)
+        await _wait_for_saves(handler)
+
+    assert handler.sent[-1].data["text"] == "hello world"
+    assert "could not save recording" in caplog.text
+
+
+# --------------------------------------------------------------- voice lock A12
+
+
+async def test_voice_lock_treats_a_missing_voiceprint_as_unverifiable(
+    tmp_path,
+) -> None:
+    from wyoming_parakeet.voicelock import VoiceLock
+
+    embedding = {"value": np.array([1.0, 0.0], dtype=np.float32)}
+    lock = VoiceLock(
+        tmp_path / "profile.json",
+        samples=1,
+        threshold=0.5,
+        embed=lambda audio, rate: embedding["value"],
+    )
+    assert lock.enrol(np.array([1.0, 0.0], dtype=np.float32), seconds=2.0)
+
+    # Enrolled, but too little audio for a voiceprint: reject, do not decode.
+    embedding["value"] = []
+    fake = FakeTranscriber("must not be reached")
+    handler = _handler(fake, vad_pool=None, voice_lock=lock)
+    await _utterance(handler, seconds=1.5)
+    assert handler.sent[-1].data["text"] == ""
+    assert fake.calls == []
+
+    # Enrolling, but unverifiable: transcribe, do not enrol.
+    empty_embedding = {"value": []}
+    lock2 = VoiceLock(
+        tmp_path / "profile2.json",
+        samples=1,
+        threshold=0.5,
+        embed=lambda audio, rate: empty_embedding["value"],
+    )
+    fake2 = FakeTranscriber("hello world")
+    handler2 = _handler(fake2, vad_pool=None, voice_lock=lock2)
+    await _utterance(handler2, seconds=1.5)
+    assert handler2.sent[-1].data["text"] == "hello world"
+    assert not lock2.enrolled
+
+
+async def test_voice_lock_save_error_keeps_the_transcript(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    from wyoming_parakeet.voicelock import VoiceLock
+
+    lock = VoiceLock(
+        tmp_path / "profile.json",
+        samples=1,
+        threshold=0.5,
+        embed=lambda audio, rate: np.array([1.0, 0.0], dtype=np.float32),
+    )
+
+    def fail() -> None:
+        raise OSError("read-only filesystem")
+
+    monkeypatch.setattr(lock, "_save", fail)
+    handler = _handler(FakeTranscriber("hello world"), vad_pool=None, voice_lock=lock)
+    with caplog.at_level(logging.ERROR):
+        await _utterance(handler, seconds=1.5)
+
+    assert handler.sent[-1].data["text"] == "hello world"
+    assert lock.enrolled
+    assert "could not save voice profile" in caplog.text
+
+
+# ----------------------------------------------------------- streaming batch A13
+
+
+async def test_streaming_leftover_is_flushed_before_finish() -> None:
+    fake = FakeStreaming()
+    handler = _handler(fake, vad_pool=None)
+
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.064)))
+    await handler.handle_event(_chunk(_pcm(0.064)))
+    assert fake.fed == []  # 128 ms is still below the 160 ms batch
+    await handler.handle_event(Event("audio-stop", {}))
+
+    assert fake.fed == [2048]
+    assert fake.finished == 1
+    assert handler.sent[-1].data["text"] == "streamed text"
+
+
+async def test_streaming_waiting_for_the_lock_is_not_decode_time() -> None:
+    fake = FakeStreaming()
+    lock = asyncio.Lock()
+    handler = _handler(fake, vad_pool=None, lock=lock)
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+
+    async with lock:
+        feeding = asyncio.ensure_future(
+            handler.handle_event(_chunk(_pcm(0.064 * 3)))  # one 192 ms batch
+        )
+        async with asyncio.timeout(2):
+            while not (handler._workers and lock._waiters):
+                await asyncio.sleep(0)
+        await asyncio.sleep(0.12)  # the worker waits for the lock this whole time
+    await feeding
+
+    assert fake.fed == [3072]
+    assert handler._stream_seconds < 0.05
+    await handler.handle_event(Event("audio-stop", {}))
+
+
+# --------------------------------------------------------- timestamp/lang A14
+
+
+async def test_requested_language_does_not_leak_into_the_next_audio_start() -> None:
+    fake = FakeTranscriber("hello world")
+    handler = _handler(fake, vad_pool=None, variant="canary-int8")
+
+    await handler.handle_event(Event("transcribe", {"language": "de"}))
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.25)))
+    await handler.handle_event(Event("audio-stop", {}))
+    assert handler.sent[-1].data["language"] == "de"
+
+    # Bare audio-start (no transcribe event) uses the variant default.
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(_pcm(0.25)))
+    await handler.handle_event(Event("audio-stop", {}))
+    assert handler.sent[-1].data["language"] == "en"
+    assert fake.languages == ["de", "en"]
+
+
+async def test_timer_decode_keeps_its_recording_when_the_client_leaves() -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    class Blocking(FakeTranscriber):
+        def transcribe(self, samples, rate, language=None) -> str:
+            entered.set()
+            release.wait(5)
+            return "late"
+
+    recorder = CaptureRecorder()
+    handler = _handler(Blocking(), vad_pool=None, recorder=recorder, idle_seconds=0.02)
+    await handler.handle_event(AudioStart(rate=16000, width=2, channels=1).event())
+    await handler.handle_event(
+        AudioChunk(audio=b"\x10\x20" * 3200, rate=16000, width=2, channels=1).event()
+    )
+    assert await asyncio.to_thread(entered.wait, 2)
+    await handler.disconnect()
+    release.set()
+    await asyncio.gather(*handler._workers, return_exceptions=True)
+    await asyncio.sleep(0)
+    await _wait_for_saves(handler)
+    assert [saved[3] for saved in recorder.saved] == ["late"]
+    assert "transcript" not in [e.type for e in handler.sent]

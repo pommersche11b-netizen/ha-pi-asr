@@ -150,17 +150,24 @@ class VoiceLock:
     def enrolled_count(self) -> int:
         return min(len(self._enrolment), self.samples)
 
-    def embed(self, samples: np.ndarray, rate: int) -> np.ndarray:
-        return _unit(np.asarray(self._embed(samples, rate), dtype=np.float32))
+    def embed(self, samples: np.ndarray, rate: int) -> np.ndarray | None:
+        raw = self._embed(samples, rate)
+        if raw is None:
+            return None
+        vector = np.asarray(raw, dtype=np.float32).reshape(-1)
+        if vector.size == 0 or not np.any(vector):
+            # Too little audio (or a silent window) has no usable voiceprint.
+            return None
+        return _unit(vector)
 
     def score(self, embedding: np.ndarray) -> float:
         """Cosine similarity to the profile; only meaningful once enrolled."""
         assert self._profile is not None
         return float(embedding @ self._profile)
 
-    def enrol(self, embedding: np.ndarray, seconds: float) -> bool:
+    def enrol(self, embedding: np.ndarray | None, seconds: float) -> bool:
         """Add one enrolment sample; returns whether it was used."""
-        if self.enrolled:
+        if embedding is None or self.enrolled:
             return False
         if seconds < MIN_ENROL_SECONDS:
             _LOGGER.info(
@@ -171,7 +178,12 @@ class VoiceLock:
             return False
         self._enrolment.append(embedding)
         self._profile = self._mean()
-        self._save()
+        try:
+            self._save()
+        except OSError as err:
+            # Keep the in-memory sample: the command still transcribes and the
+            # profile is retried on the next enrolment.
+            _LOGGER.error("could not save voice profile %s: %s", self._path, err)
         if self.enrolled:
             _LOGGER.info(
                 "voice lock: enrolment complete (%d samples); only this voice is "
@@ -200,6 +212,8 @@ def _sherpa_embedder(model: Path, num_threads: int):
         stream = extractor.create_stream()
         stream.accept_waveform(rate, samples)
         stream.input_finished()
+        if not extractor.is_ready(stream):
+            return []
         return extractor.compute(stream)
 
     return embed

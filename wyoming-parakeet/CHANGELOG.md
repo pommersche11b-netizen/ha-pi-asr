@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.8.0
+
+**Faster**
+- Silence before and after the detected speech is trimmed before batch decoding, so the
+  model decodes less audio. Diagnosis, recordings and voice lock still see the full buffer.
+- Streams without detected speech that are practically silent (below -70 dBFS) are
+  skipped instead of decoded; their outcome is `silence`.
+- `num_threads` now accepts 1 to 16 (default stays 4, which is right for a Pi 4).
+
+**More reliable**
+- Every stream, also with `vad` or `slow_client` off, is ended after 10 s without audio and
+  answered with what arrived, so a stuck connection no longer holds a satellite.
+- Slow-client detection is reversible (enter below 0.5x, leave at 0.7x) and ignores one
+  isolated stall, so a single network hiccup is not treated as throttling.
+- A slow stream without detected speech is decoded after 10 s of wall time instead of
+  waiting up to 30 s; quiet speech below the VAD threshold can still be transcribed.
+- Invalid audio formats are rejected immediately with one empty transcript instead of
+  buffering garbage.
+- A queued decode is cancelled when its client disconnects before it starts.
+- Discovery moves into the service: it waits for the Wyoming listener, retries up to 5
+  times, logs once and never logs the token. `curl` is no longer needed.
+- Archives count as installed only with `tokens.txt` and a non-empty `.onnx`; leftover
+  `.vad-*` and `.speaker-*` temp files are cleaned on every start.
+- Voice lock no longer fails on commands too short for an embedding; the speaker check is
+  then treated as unverifiable.
+
+**Page and settings**
+- "Open Web UI" now shows a status page immediately, including during the first model
+  download (phase, version, variant, VAD settings). The Supervisor watchdog uses `/health`,
+  which only fails if the running service stops answering its heartbeat.
+- The recordings page supports HTTP Range requests (playback works on iPhone/iPad Safari),
+  HEAD, streamed downloads and a streamed `all.zip` in a temporary file, and explains in one
+  sentence how to turn recordings on when they are off. It is usable on a phone and in dark
+  mode.
+- New option descriptions and German wording, including tips for `vad_threshold`,
+  `vad_silence_seconds` and `slow_client_seconds`; `log_level` now has a description.
+
+**Fixes**
+- Digital silence (noise gate or muted microphone) no longer produces "-200 dBFS" and
+  absurd SNR values: with more than 10% digital silence the noise floor and SNR are
+  shown as n/a, quiet levels are floored at -96 dBFS and the `level:` line reports the share
+  of digital silence.
+- Slow-delivery warnings are now worded as device or network, not a certain cause.
+- Empty results for no speech and silence are logged and saved with outcomes `no_speech`
+  and `silence`, and labelled on the recordings page.
+
 ## 0.7.1
 
 - New option `clean_transcript` (default on): `cohere-nano-int8` leaves out fillers such as "uh".

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import threading
 
 import numpy as np
 import pytest
 from wyoming.audio import AudioChunk, AudioStart
-from wyoming.event import Event
+from wyoming.event import Event, async_read_event, async_write_event
 
 from wyoming_parakeet import handler as handler_module
 from wyoming_parakeet.diag import ArrivalStats
@@ -184,14 +186,18 @@ async def test_reused_connection_releases_detector_and_resets_sensitivity() -> N
     assert pool.requested == [1.25, 0.9, None]
 
 
-async def test_unreadable_width_still_ends_at_max_seconds() -> None:
+async def test_unreadable_width_is_rejected_at_audio_start() -> None:
+    # Invalid formats answer at once with an empty transcript; chunks are ignored.
     handler = _handler(max_seconds=0.2)
     await handler.handle_event(Event("transcribe", {}))
     await handler.handle_event(AudioStart(rate=16000, width=1, channels=1).event())
+    assert [e.type for e in handler.sent] == ["transcript"]
+    assert handler.sent[0].data["text"] == ""
     for _ in range(8):
         await handler.handle_event(
             AudioChunk(audio=b"\x80" * 1024, rate=16000, width=1, channels=1).event()
         )
+    await handler.handle_event(Event("audio-stop", {}))
     assert [e.type for e in handler.sent] == ["transcript"]
 
 
@@ -203,6 +209,17 @@ async def test_audio_start_timestamp_is_the_fallback_clock() -> None:
     )
     await handler.handle_event(_chunk(True))
     assert handler.sent[0].data["timestamp"] == 5_032
+
+
+async def test_chunk_timestamp_zero_is_a_real_timestamp() -> None:
+    handler = _handler()
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(
+        AudioStart(rate=16000, width=2, channels=1, timestamp=5_000).event()
+    )
+    await handler.handle_event(_chunk(True, timestamp=0))
+    assert handler.sent[0].type == "voice-started"
+    assert handler.sent[0].data["timestamp"] == 32
 
 
 def test_info_advertises_vad_only_when_enabled() -> None:
@@ -282,7 +299,10 @@ async def test_one_large_chunk_is_split_and_decoded_up_to_the_end() -> None:
     stopped_ms = handler.sent[1].data["timestamp"]
     (samples, rate) = fake.calls[0]
     assert rate == 16000
-    assert samples.size == stopped_ms * 16
+    # Trimmed after the VAD stop: speech_end = stop - 0.7 s silence = 0.868 s,
+    # plus the 0.3 s tail pad -> 1.168 s decoded.
+    assert samples.size == int(0.868 * 16000) + int(0.3 * 16000)
+    assert samples.size < stopped_ms * 16
 
 
 async def test_partial_frames_carry_over_between_chunks() -> None:
@@ -568,7 +588,8 @@ async def test_realtime_delivery_is_not_slow(monkeypatch) -> None:
         clock.now += 0.064  # one chunk of audio per chunk of wall time
         await handler.handle_event(_chunk(True))
     assert handler._slow is False
-    assert handler._delivery is None
+    # Not marked slow: the armed timer uses the idle limit, not the slow one.
+    assert handler._gap_seconds() == handler_module.IDLE_SECONDS
 
 
 async def test_detection_waits_for_enough_wall_time(monkeypatch) -> None:
@@ -580,7 +601,7 @@ async def test_detection_waits_for_enough_wall_time(monkeypatch) -> None:
     await _feed_slow(handler, clock, chunks=2)
     assert handler._arrival.wall_seconds() < handler_module.SLOW_DETECT_SECONDS
     assert handler._slow is False
-    assert handler._delivery is None
+    assert handler._gap_seconds() == handler_module.IDLE_SECONDS
 
 
 async def test_slow_stream_that_stops_sending_is_ended(monkeypatch) -> None:
@@ -625,17 +646,18 @@ async def test_delayed_chunk_during_speech_does_not_end_the_stream(monkeypatch) 
     assert [e.type for e in handler.sent].count("transcript") == 1
 
 
-async def test_silent_start_is_not_ended_in_wall_time() -> None:
-    # Wall time cannot tell a slow delivery from a silent one: the first words
-    # of a throttled client reach the server only after 6x their spoken offset,
-    # so a fixed wall bound answered "" while the speech was still in flight.
+async def test_silent_start_keeps_the_idle_guard_armed_but_not_in_a_slow_mark() -> None:
+    # The idle guard is armed for every stream, so a silent stream now has a
+    # finite (10 s default) wall bound, not a slow-client bound.
     fake = FakeTranscriber()
     handler = _handler(fake, no_speech_seconds=0.2, slow_client=True)
     await _start(handler)  # audio-start only; the client sends nothing yet
 
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(handler.queue.get(), timeout=0.3)
-    assert handler._delivery is None
+    assert handler._delivery is not None
+    assert handler._slow is False
+    assert handler._gap_seconds() == handler_module.IDLE_SECONDS
 
     # The words arrive late, which is the whole point: they must still be heard.
     await handler.handle_event(_chunk(True))
@@ -1020,30 +1042,32 @@ async def test_disconnect_while_a_timer_write_is_suspended(caplog, monkeypatch) 
     assert not any(record.levelname == "ERROR" for record in caplog.records)
 
 
-async def test_slow_client_off_leaves_the_stream_alone(monkeypatch) -> None:
-    # Default: no wall-clock timer is armed, even for a throttled stream.
-    # Patch the window down so a wrongly armed timer would fire inside the
-    # bounded wait below.
+async def test_slow_client_off_still_uses_the_idle_guard(monkeypatch) -> None:
+    # The idle guard applies to every stream; slow_client off only means the
+    # stream is never marked slow and has no slow audio cap.
     _gap(monkeypatch, 0.05)
     clock = _slow_clock(monkeypatch)
     fake = FakeTranscriber()
-    handler = _handler(fake, no_speech_seconds=0.05)  # slow_client defaults off
+    handler = _handler(fake, no_speech_seconds=10.0)  # slow_client defaults off
     await _start(handler)
     await _feed_slow(handler, clock)
     assert _drain(handler) == ["voice-started"]
     assert handler._slow is False
-    assert handler._delivery is None
+    assert handler._delivery is not None
 
-    # The guard's window is 0.05 s; 0.2 s is well past it, so an armed timer
-    # would add a voice-stopped/transcript here.  This wait has to be real time.
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(handler.queue.get(), timeout=0.2)
+    # The guard's window is 0.05 s; it answers with what arrived.
+    first = await asyncio.wait_for(handler.queue.get(), timeout=2.0)
+    second = await asyncio.wait_for(handler.queue.get(), timeout=2.0)
+    assert [first.type, second.type] == ["voice-stopped", "transcript"]
+    assert second.data["text"] == "licht an"
+    assert [e.type for e in handler.sent].count("transcript") == 1
 
-    # A silent client (audio-start, no chunks) is not ended in wall time either.
+    # A silent client (audio-start, no chunks) is ended with an empty transcript.
+    _drain(handler)
     await _start(handler)
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(handler.queue.get(), timeout=0.2)
-    assert [e.type for e in handler.sent].count("transcript") == 0
+    transcript = await asyncio.wait_for(handler.queue.get(), timeout=2.0)
+    assert transcript.type == "transcript"
+    assert transcript.data["text"] == ""
 
 
 def test_parser_reads_the_slow_client_flag() -> None:
@@ -1234,7 +1258,8 @@ async def test_queued_streaming_feed_releases_detector_on_disconnect() -> None:
     handler = _handler(fake, lock=lock, vad_pool=pool)
     await _start(handler)
     async with lock:
-        feed = asyncio.ensure_future(handler.handle_event(_chunk(True)))
+        # 3 batches = 192 ms, enough for the 160 ms streaming batch.
+        feed = asyncio.ensure_future(handler.handle_event(_chunk(True, chunks=3)))
         async with asyncio.timeout(2):
             while not (handler._workers and lock._waiters):
                 await asyncio.sleep(0)
@@ -1256,3 +1281,371 @@ def test_slow_client_seconds_cli() -> None:
     assert args.slow_client_seconds == 5.0
     for bad in ("0", "121", "nan", "-1"):
         assert main(["--model-dir", "/m", "--slow-client-seconds", bad]) == 2
+
+
+# --------------------------------------------------------------- A2 / A3 / A4
+
+
+async def test_isolated_stall_does_not_mark_the_stream_slow(monkeypatch) -> None:
+    clock = _slow_clock(monkeypatch)
+    handler = _handler(slow_client=True)
+    await _start(handler)
+    for index in range(20):
+        clock.now += 3.0 if index == 8 else 0.064
+        await handler.handle_event(_chunk(True))
+    assert handler._slow is False
+    assert handler._gap_seconds() == handler_module.IDLE_SECONDS
+
+
+async def test_slow_detection_is_reversible(monkeypatch, caplog) -> None:
+    clock = _slow_clock(monkeypatch)
+    handler = _handler(slow_client=True, slow_client_seconds=60.0)
+    await _start(handler)
+    await _feed_slow(handler, clock, chunks=8)
+    assert handler._slow is True
+
+    with caplog.at_level(logging.INFO):
+        for _ in range(100):
+            clock.now += 0.064
+            await handler.handle_event(_chunk(True))
+            if not handler._slow:
+                break
+    assert handler._slow is False
+    assert "leaving slow mode" in caplog.text
+    assert handler._gap_seconds() == handler_module.IDLE_SECONDS
+
+
+async def test_slow_stream_without_detected_speech_is_transcribed(
+    monkeypatch,
+) -> None:
+    clock = _slow_clock(monkeypatch)
+    fake = FakeTranscriber()
+    handler = _handler(fake, slow_client=True, slow_client_seconds=60.0)
+    await _start(handler)
+    # Loud audio whose first window sample is zero: the VAD script does not
+    # hear speech, but it is not digital silence either, so it must be decoded.
+    samples = np.full(CHUNK, 1000, dtype=np.int16)
+    samples[::512] = 0
+    missed = AudioChunk(
+        audio=samples.tobytes(), rate=16000, width=2, channels=1
+    ).event()
+    for _ in range(31):
+        clock.now += 0.4
+        await handler.handle_event(missed)
+    assert "transcript" not in [e.type for e in handler.sent]
+    assert fake.calls == []
+
+    clock.now += 0.4
+    await handler.handle_event(missed)
+    assert [e.type for e in handler.sent].count("transcript") == 1
+    assert len(fake.calls) == 1
+
+
+async def test_slow_no_speech_limit_does_not_fire_when_speech_was_heard(
+    monkeypatch,
+) -> None:
+    clock = _slow_clock(monkeypatch)
+    fake = FakeTranscriber()
+    handler = _handler(fake, slow_client=True, slow_client_seconds=60.0)
+    await _start(handler)
+    for _ in range(40):
+        clock.now += 0.4
+        await handler.handle_event(_chunk(True))
+    assert handler._slow is True
+    assert "transcript" not in [e.type for e in handler.sent]
+    assert fake.calls == []
+
+
+async def test_queued_disconnected_client_never_decodes() -> None:
+    fake = BlockingTranscriber()
+    lock = asyncio.Lock()
+    handlers: list[Recorder] = []
+
+    async def callback(reader, writer) -> None:
+        handler = ParakeetAsrHandler(
+            reader,
+            writer,
+            fake,
+            max_seconds=30.0,
+            variant="tdt-int8",
+            lock=lock,
+        )
+        handlers.append(handler)
+        try:
+            await handler.run()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(callback, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    events = [
+        Event("transcribe", {}),
+        AudioStart(rate=16000, width=2, channels=1).event(),
+        _chunk(True, chunks=4),
+        Event("audio-stop", {}),
+    ]
+    try:
+        first_r, first_w = await asyncio.open_connection("127.0.0.1", port)
+        for event in events:
+            await async_write_event(event, first_w)
+        await _wait_in_thread(fake.entered)
+
+        _, second_w = await asyncio.open_connection("127.0.0.1", port)
+        for event in events:
+            await async_write_event(event, second_w)
+        async with asyncio.timeout(2):
+            while not (len(handlers) >= 2 and handlers[1]._workers and lock._waiters):
+                await asyncio.sleep(0)
+
+        second_w.close()
+        await second_w.wait_closed()
+        async with asyncio.timeout(2):
+            while not handlers[1].reader.at_eof():
+                await asyncio.sleep(0)
+
+        fake.release.set()
+        reply = await asyncio.wait_for(async_read_event(first_r), timeout=2)
+        assert reply is not None and reply.type == "transcript"
+        assert reply.data["text"] == "licht an"
+        async with asyncio.timeout(2):
+            while handlers[1]._workers:
+                await asyncio.sleep(0)
+        assert len(fake.calls) == 1
+        first_w.close()
+        await first_w.wait_closed()
+    finally:
+        fake.release.set()
+        server.close()
+        await server.wait_closed()
+
+
+# --------------------------------------------------------------- A5 validation
+
+
+class StreamingSpy(FakeTranscriber):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = 0
+
+    def start_stream(self):
+        self.started += 1
+
+        class Session:
+            def accept(self, samples, rate) -> None:
+                pass
+
+            def finish(self) -> str:
+                return "streamed"
+
+        return Session()
+
+
+@pytest.mark.parametrize(
+    "fmt",
+    [(7999, 2, 1), (96001, 2, 1), (16000, 3, 1), (16000, 2, 9)],
+)
+async def test_invalid_audio_start_answers_once_without_a_detector(fmt, caplog) -> None:
+    rate, width, channels = fmt
+    pool, spy = FakePool(), StreamingSpy()
+    handler = _handler(spy, vad_pool=pool)
+    with caplog.at_level(logging.WARNING):
+        await handler.handle_event(Event("transcribe", {}))
+        await handler.handle_event(
+            AudioStart(rate=rate, width=width, channels=channels).event()
+        )
+        assert [e.type for e in handler.sent] == ["transcript"]
+        assert handler.sent[0].data["text"] == ""
+        assert pool.requested == []
+        assert spy.started == 0
+
+        await handler.handle_event(_chunk(True))
+        await handler.handle_event(Event("audio-stop", {}))
+        assert [e.type for e in handler.sent] == ["transcript"]
+
+        warning = " ".join(record.message for record in caplog.records)
+        assert f"rate={rate}" in warning
+        assert f"width={width}" in warning
+        assert f"channels={channels}" in warning
+
+    # The next command on the connection still works.
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(AudioStart(rate=16000, width=2, channels=1).event())
+    assert pool.requested == [0.7]
+    assert spy.started == 1
+    await handler.disconnect()
+
+
+async def test_zero_format_fields_use_defaults() -> None:
+    handler = _handler()
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(AudioStart(rate=0, width=0, channels=0).event())
+    assert (handler._rate, handler._width, handler._channels) == (16000, 2, 1)
+    await handler.disconnect()
+
+
+# --------------------------------------------------------------- A6 / A10 paths
+
+
+def test_endpointer_exposes_speech_start_and_end_seconds() -> None:
+    endpointer = Endpointer(ScriptedDetector(), 0.7)
+    silenced = np.zeros(CHUNK, dtype=np.float32)
+    speech = np.full(CHUNK, 1000, dtype=np.float32)
+    events = []
+    for chunk in [silenced, silenced, *([speech] * 20), silenced]:
+        events.extend(endpointer.process(chunk))
+    assert [e.kind for e in events] == ["started", "stopped"]
+    assert endpointer.speech_start_seconds == pytest.approx(0.0)
+    assert endpointer.speech_end_seconds == pytest.approx(0.74)
+
+
+async def test_min_command_counts_from_true_speech_start() -> None:
+    handler = _handler()
+    await _start(handler)
+    await handler.handle_event(_chunk(True))
+    for _ in range(14):
+        await handler.handle_event(_chunk(False))
+    assert "transcript" not in [e.type for e in handler.sent]
+    await handler.handle_event(_chunk(False))
+    assert [e.type for e in handler.sent][-1] == "transcript"
+
+
+class CaptureRecorder:
+    def __init__(self) -> None:
+        self.saved: list[tuple] = []
+
+    def save(self, samples, rate, diagnosis, text, outcome) -> None:
+        self.saved.append((samples, rate, diagnosis, text, outcome))
+
+
+async def _settle_saves(handler: ParakeetAsrHandler) -> None:
+    while handler._saves:
+        await asyncio.gather(*list(handler._saves))
+
+
+async def test_trim_feeds_transcriber_but_recording_and_voice_lock_get_full_audio(
+    tmp_path, caplog
+) -> None:
+    from wyoming_parakeet.voicelock import VoiceLock
+
+    pool, fake = FakePool(), FakeTranscriber()
+    recorder = CaptureRecorder()
+    embedded: list[int] = []
+    lock = VoiceLock(
+        tmp_path / "profile.json",
+        samples=1,
+        threshold=0.5,
+        embed=lambda audio, rate: (
+            embedded.append(len(audio)) or np.array([1.0, 0.0], dtype=np.float32)
+        ),
+    )
+    handler = _handler(fake, vad_pool=pool, voice_lock=lock, recorder=recorder)
+    await _start(handler)
+    with caplog.at_level(logging.INFO):
+        await handler.handle_event(_chunk(False, 2))
+        for _ in range(20):
+            await handler.handle_event(_chunk(True))
+        await handler.handle_event(_chunk(False))
+    assert [e.type for e in handler.sent] == [
+        "voice-started",
+        "voice-stopped",
+        "transcript",
+    ]
+    assert handler.sent[2].data["text"] == "licht an"
+    await _settle_saves(handler)
+
+    full = 23040  # 2 silent + 20 speech + the first silent window
+    trimmed = 16640  # speech_end 0.74 s plus the 0.3 s tail pad
+    assert fake.calls[0][0].size == trimmed
+    assert fake.calls[0][0].flags["C_CONTIGUOUS"]
+    assert embedded == [full]
+    assert recorder.saved[0][0].size == full
+    assert ", decoded 1.0s" in caplog.text
+
+
+async def test_streaming_sessions_are_not_trimmed() -> None:
+    fake = BlockingStreaming()
+    handler = _handler(fake, vad_pool=FakePool())
+    await _start(handler)
+    await handler.handle_event(_chunk(False, 2))
+    for _ in range(20):
+        await handler.handle_event(_chunk(True))
+    await handler.handle_event(_chunk(False))
+
+    assert handler.sent[-1].data["text"] == "streamed text"
+    assert fake.calls == []
+    assert sum(fake.fed) == 23 * CHUNK
+
+
+async def test_quiet_speech_heard_by_vad_is_still_decoded() -> None:
+    fake = FakeTranscriber()
+    handler = _handler(fake)
+    await _start(handler)
+    quiet = np.ones(CHUNK, dtype=np.int16).tobytes()  # about -90 dBFS
+    await handler.handle_event(
+        AudioChunk(audio=quiet, rate=16000, width=2, channels=1).event()
+    )
+    for _ in range(16):
+        await handler.handle_event(_chunk(False))
+    assert handler.sent[-1].type == "transcript"
+    assert len(fake.calls) == 1
+
+
+# --------------------------------------------------------------- A8 no-speech
+
+
+async def test_no_speech_path_diagnoses_saves_and_does_not_wait_for_decode_lock(
+    monkeypatch, caplog
+) -> None:
+    pool, fake = FakePool(), FakeTranscriber()
+    recorder = CaptureRecorder()
+    lock = asyncio.Lock()
+    handler = _handler(
+        fake,
+        vad_pool=pool,
+        recorder=recorder,
+        lock=lock,
+        no_speech_seconds=0.256,
+    )
+    on_main_thread: list[bool] = []
+    original = handler_module.diagnose
+
+    def checking(*args, **kwargs):
+        on_main_thread.append(threading.current_thread() is threading.main_thread())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(handler_module, "diagnose", checking)
+
+    await _start(handler)
+    with caplog.at_level(logging.INFO):
+        async with lock:  # another connection is decoding
+            for _ in range(4):
+                await handler.handle_event(_chunk(False))
+        assert handler.sent[-1].type == "transcript"
+        assert handler.sent[-1].data["text"] == ""
+    await _settle_saves(handler)
+
+    assert fake.calls == []
+    assert "no speech in" in caplog.text
+    assert "stream:" in caplog.text
+    assert "level:" in caplog.text
+    assert "no audible speech" in caplog.text
+    assert recorder.saved[0][4] == "no_speech"
+    assert on_main_thread and not any(on_main_thread)
+
+
+@pytest.mark.parametrize("restart", ["transcribe", "audio-start"])
+async def test_a_new_command_closes_an_open_voice_started(restart) -> None:
+    handler = _handler()
+    await _start(handler)
+    await handler.handle_event(_chunk(True, 4))
+    assert [e.type for e in handler.sent] == ["voice-started"]
+    event = (
+        Event("transcribe", {})
+        if restart == "transcribe"
+        else AudioStart(rate=16000, width=2, channels=1).event()
+    )
+    await handler.handle_event(event)
+    assert [e.type for e in handler.sent] == ["voice-started", "voice-stopped"]
+    await handler.disconnect()

@@ -44,16 +44,22 @@ def sha256_of(path: Path) -> str:
 
 
 def _is_ready(target: Path, spec: Variant | None = None) -> bool:
-    """Ready: tokens.txt exists and, for a file set, every file has its size."""
+    """Ready: tokens.txt and the model weights are actually present."""
     if not (target / "tokens.txt").is_file():
         return False
-    if spec is None:
+    if spec is not None and spec.files:
+        for item in spec.files:
+            path = target / item.name
+            if not path.is_file() or path.stat().st_size != item.size_bytes:
+                return False
         return True
-    for item in spec.files:
-        path = target / item.name
-        if not path.is_file() or path.stat().st_size != item.size_bytes:
-            return False
-    return True
+    for weight in target.glob("*.onnx"):
+        try:
+            if weight.stat().st_size > 0:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _fetch(
@@ -92,8 +98,14 @@ def _download(variant: Variant, destination: Path) -> None:
 
 
 def _prune_stale(root: Path) -> None:
-    """Remove staging leftovers of a download that was killed mid-way."""
-    for pattern in (".files-*", ".extract-*", ".download-*"):
+    """Remove leftovers of downloads that were killed mid-way."""
+    for pattern in (
+        ".files-*",
+        ".extract-*",
+        ".download-*",
+        ".vad-*",
+        ".speaker-*",
+    ):
         for stale in root.glob(pattern):
             if stale.is_dir():
                 shutil.rmtree(stale, ignore_errors=True)
@@ -209,6 +221,11 @@ def ensure_model(model_dir: Path, variant: str, allow_download: bool = True) -> 
     root = Path(model_dir)
     target = model_path(root, variant)
 
+    # Stale staging files are debris from a killed download; clean them on
+    # every start, not only when another download is about to start.
+    if root.is_dir():
+        _prune_stale(root)
+
     if _is_ready(target, spec):
         _LOGGER.debug("model %s already present at %s", variant, target)
         return target
@@ -219,7 +236,6 @@ def ensure_model(model_dir: Path, variant: str, allow_download: bool = True) -> 
         )
 
     root.mkdir(parents=True, exist_ok=True)
-    _prune_stale(root)
     _LOGGER.info("model licence: %s (%s)", spec.license, spec.license_url)
     if spec.notice_url:
         _LOGGER.info("model notice: %s", spec.notice_url)
@@ -257,8 +273,8 @@ def ensure_model(model_dir: Path, variant: str, allow_download: bool = True) -> 
     finally:
         archive_path.unlink(missing_ok=True)
 
-    if not _is_ready(target):
-        raise ModelDownloadError(f"extraction produced no tokens.txt in {target}")
+    if not _is_ready(target, spec):
+        raise ModelDownloadError(f"extraction produced no model files in {target}")
 
     _LOGGER.info("model %s ready at %s", variant, target)
     return target

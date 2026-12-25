@@ -11,16 +11,15 @@ ENV PYTHONUNBUFFERED=1 \
     VIRTUAL_ENV=/venv \
     PATH="/venv/bin:${PATH}"
 
-# jq reads /data/options.json, curl posts Wyoming discovery to the supervisor.
+# jq reads /data/options.json.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends jq curl \
+    && apt-get install -y --no-install-recommends jq \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 COPY requirements.txt ./
 RUN python -m venv "${VIRTUAL_ENV}" \
-    && "${VIRTUAL_ENV}/bin/pip" install --upgrade pip \
     && "${VIRTUAL_ENV}/bin/pip" install -r requirements.txt
 
 COPY wyoming_parakeet ./wyoming_parakeet

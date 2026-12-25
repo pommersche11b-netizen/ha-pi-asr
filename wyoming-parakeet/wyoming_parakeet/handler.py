@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import dataclass
 
 import numpy as np
 from wyoming.asr import Transcript
@@ -24,10 +25,11 @@ from wyoming.vad import VoiceStarted, VoiceStopped
 
 from . import __version__
 from .audio import pcm_to_float32
-from .diag import ArrivalStats, diagnose
+from .diag import ArrivalStats, Diagnosis, diagnose, loudest_frame_dbfs
 from .models import get_variant, model_display_name, resolve_language
 from .protocols import StreamSession, Transcriber
 from .recordings import Recorder
+from .trim import trim_silence
 from .vad import VAD_SAMPLE_RATE, Endpointer, VadPool, silence_for
 from .voicelock import VoiceLock
 
@@ -51,6 +53,30 @@ SLOW_DETECT_SECONDS = 1.5
 #: Default for a detected slow stream: it ends after this many seconds of received
 #: audio, or after this many wall seconds without a chunk.  One value for both.
 SLOW_CLIENT_SECONDS = 3.0
+#: Leave slow mode again once delivery recovers to this rate (hysteresis).
+SLOW_RECOVER_FACTOR = 0.7
+#: A slow stream with no detected speech is ended after this much wall time,
+#: once at least the minimum audio arrived (quiet speech may still be there).
+SLOW_NO_SPEECH_WALL = 10.0
+SLOW_NO_SPEECH_AUDIO = 2.0
+#: Every stream ends after this many wall seconds without a chunk.
+IDLE_SECONDS = 10.0
+#: Below this loudest 20 ms frame there is nothing worth decoding.
+SILENCE_DBFS = -70.0
+#: Streaming models are fed in batches of at least this many seconds, so each
+#: worker call has enough audio to be worth the hand-off.
+STREAM_BATCH_SECONDS = 0.16
+
+
+@dataclass
+class _Result:
+    """Outcome of one batch decode, kept until the recording is saved."""
+
+    text: str
+    outcome: str
+    samples: np.ndarray | None = None
+    rate: int = 0
+    diagnosis: Diagnosis | None = None
 
 
 def build_info(
@@ -103,6 +129,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         recorder: Recorder | None = None,
         slow_client: bool = False,
         slow_client_seconds: float | None = None,
+        idle_seconds: float = IDLE_SECONDS,
     ) -> None:
         super().__init__(reader, writer)
         self._transcriber = transcriber
@@ -159,6 +186,10 @@ class ParakeetAsrHandler(AsyncEventHandler):
             else SLOW_CLIENT_SECONDS
         )
         self._slow = False  # this stream's audio has been seen to arrive slowly
+        self._idle_seconds = idle_seconds
+        # Background recording saves: kept alive across disconnect, never
+        # cancelled, and never holding the decode lock.
+        self._saves: set[asyncio.Task] = set()
         # One lock per connection.  handle_event holds it for a whole event, and
         # every timer callback takes it before touching state: a timer that fires
         # while an answer is waiting on a write or a decode can then never reset,
@@ -198,7 +229,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return True
 
         if event.type == "transcribe":
-            self._release_vad()
+            await self._abandon_voice()
             self._reset()
             data = event.data or {}
             self._requested_language = data.get("language")
@@ -214,13 +245,29 @@ class ParakeetAsrHandler(AsyncEventHandler):
 
         if event.type == "audio-start":
             audio_start = AudioStart.from_event(event)
+            await self._abandon_voice()
             self._reset()
-            self._rate = audio_start.rate or 16000
-            self._width = audio_start.width or 2
-            self._channels = audio_start.channels or 1
+            rate = audio_start.rate or 16000
+            width = audio_start.width or 2
+            channels = audio_start.channels or 1
+            self._answered = False
+            if not (8000 <= rate <= 96000 and width in (2, 4) and 1 <= channels <= 8):
+                _LOGGER.warning(
+                    "unsupported audio format rate=%s width=%s channels=%s; "
+                    "ending the stream with an empty transcript",
+                    rate,
+                    width,
+                    channels,
+                )
+                # Buffer nothing and take no detector or stream session: the
+                # stream is over before it began, and the next command works.
+                await self._answer_locked("")
+                return True
+            self._rate = rate
+            self._width = width
+            self._channels = channels
             self._have_format = True
             self._start_ms = audio_start.timestamp
-            self._answered = False
             start_stream = getattr(self._transcriber, "start_stream", None)
             if start_stream is not None:
                 self._stream = start_stream()
@@ -233,6 +280,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
                     self._width,
                     self._channels,
                 )
+            self._arm_delivery_guard()
             return True
 
         if event.type == "audio-chunk":
@@ -243,13 +291,20 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 return True
 
             chunk = AudioChunk.from_event(event)
+            incoming = chunk.audio
+            if not incoming:
+                # A 0-byte chunk is not a sign of life: it must not cancel or
+                # re-arm the idle guard.
+                return True
             # A chunk is a sign of life: drop the gap timer before any await, so
             # it cannot fire for audio that has already arrived.
             self._cancel_delivery()
-            incoming = chunk.audio
             frame_bytes = self._rate * self._width * self._channels
             limit = self._max_bytes()
-            if self._slow:
+            # Judged once per chunk: this chunk may itself end slow mode, but a
+            # chunk cut at the slow limit has to be answered as such.
+            slow_cap = self._slow
+            if slow_cap:
                 slow_limit = (
                     int(self._slow_seconds * self._rate) * self._width * self._channels
                 )
@@ -274,8 +329,13 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 # Only kept audio is arrival: a chunk that is entirely discarded
                 # past the cap must not count as a chunk or start the clock.
                 self._arrival.chunk(len(audio) / frame_bytes if frame_bytes else 0.0)
+                self._observe_delivery()
                 if self._clock_ms is None:
-                    self._clock_ms = chunk.timestamp or self._start_ms or 0
+                    self._clock_ms = (
+                        chunk.timestamp
+                        if chunk.timestamp is not None
+                        else (self._start_ms or 0)
+                    )
                 self._pcm.extend(audio)
 
                 if self._stream is not None:
@@ -293,7 +353,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
 
             if self._closed or self._answered:
                 return True
-            if capped and self._slow and limit < self._max_bytes():
+            if capped and slow_cap and limit < self._max_bytes():
                 _LOGGER.info(
                     "slow client reached %.1f audio seconds; transcribing",
                     self._slow_seconds,
@@ -315,9 +375,27 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 if self._vad_pool is not None and not self._answered:
                     # The client may never send audio-stop; answer now.
                     await self._answer_locked(None)
+                elif not self._answered:
+                    # Without VAD the stream waits for audio-stop; the idle
+                    # guard still ends it if that never comes.
+                    self._arm_delivery_guard()
                 return True
 
-            self._observe_delivery()
+            if (
+                self._slow
+                and self._endpointer is not None
+                and not self._endpointer.heard_speech
+                and self._arrival.wall_seconds() >= SLOW_NO_SPEECH_WALL
+                and self._arrival.received_seconds >= SLOW_NO_SPEECH_AUDIO
+            ):
+                _LOGGER.info(
+                    "slow stream: no speech in %.1f s wall (%.1f s audio); "
+                    "transcribing what arrived",
+                    self._arrival.wall_seconds(),
+                    self._arrival.received_seconds,
+                )
+                await self._answer_locked(None)
+                return True
             if (
                 self._slow
                 and frame_bytes > 0
@@ -384,11 +462,28 @@ class ParakeetAsrHandler(AsyncEventHandler):
         task = asyncio.ensure_future(self._locked_thread(call, *args))
         self._workers.add(task)
         task.add_done_callback(self._worker_done)
-        return await asyncio.shield(task)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # The caller is gone but a running decode still finishes: keep its
+            # recording, it is the one that explains the abandoned command.
+            task.add_done_callback(self._save_abandoned)
+            raise
+
+    def _save_abandoned(self, task: asyncio.Task) -> None:
+        if task.cancelled() or task.exception() is not None:
+            return
+        result = task.result()
+        if isinstance(result, _Result):
+            self._schedule_save(result)
 
     async def _locked_thread(self, call, *args):
+        waited = self._lock.locked()
         async with self._lock:
             if self._closed:
+                raise asyncio.CancelledError
+            if waited and self._client_gone():
+                _LOGGER.debug("client disconnected while waiting to decode; dropping")
                 raise asyncio.CancelledError
             task = asyncio.current_task()
             self._running.add(task)
@@ -396,6 +491,16 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 return await asyncio.to_thread(call, *args)
             finally:
                 self._running.discard(task)
+
+    def _client_gone(self) -> bool:
+        """Best-effort check that a queued client already closed its socket."""
+        reader = getattr(self, "reader", None)
+        writer = getattr(self, "writer", None)
+        at_eof = getattr(reader, "at_eof", None)
+        if callable(at_eof) and at_eof():
+            return True
+        is_closing = getattr(writer, "is_closing", None)
+        return bool(callable(is_closing) and is_closing())
 
     def _worker_done(self, task: asyncio.Task) -> None:
         self._workers.discard(task)
@@ -449,6 +554,14 @@ class ParakeetAsrHandler(AsyncEventHandler):
         # how the audio arrived, not how long it then took to answer.
         self._arrival.freeze()
         endpointer = self._endpointer
+        # Read these before the detector goes back to the pool (finally below).
+        heard_speech = bool(endpointer is not None and endpointer.heard_speech)
+        speech_start_seconds = (
+            endpointer.speech_start_seconds if endpointer is not None else None
+        )
+        speech_end_seconds = (
+            endpointer.speech_end_seconds if endpointer is not None else None
+        )
         try:
             if endpointer is not None and endpointer.in_voice:
                 await self._emit(
@@ -465,13 +578,47 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return
         self._silence_seconds = None  # a bare audio-start next uses the default
         language = resolve_language(self._variant, self._requested_language)
+        self._requested_language = None  # do not leak it into the next stream
+        result: _Result | None = None
         if text is None:
-            text = await self._finish(language)
+            result = await self._finish(
+                language,
+                speech_start_seconds=speech_start_seconds,
+                speech_end_seconds=speech_end_seconds,
+                heard_speech=heard_speech,
+            )
+            text = result.text
         else:
+            if text == "" and self._pcm:
+                # An empty answer that still has audio gets the same diagnosis,
+                # log lines and recording as a decoded one.
+                result = await self._empty_audio_result()
             self._reset()
         if self._closed:
+            if result is not None:
+                self._schedule_save(result)
             return
-        await self._emit(Transcript(text=text, language=language).event())
+        try:
+            await self._emit(Transcript(text=text, language=language).event())
+        finally:
+            # Saved afterwards and off the lock: a slow disk or a failed write
+            # must not hold up the answer or lose the recording.
+            if result is not None:
+                self._schedule_save(result)
+
+    async def _abandon_voice(self) -> None:
+        """Close an open voice-started when a new command replaces the stream."""
+        endpointer = self._endpointer
+        self._cancel_timers()
+        try:
+            if endpointer is not None and endpointer.in_voice:
+                await self._emit(
+                    VoiceStopped(
+                        timestamp=self._stamp(int(endpointer.seconds * 1000))
+                    ).event()
+                )
+        finally:
+            self._release_vad()
 
     async def _start_vad(self) -> None:
         self._release_vad()
@@ -516,47 +663,60 @@ class ParakeetAsrHandler(AsyncEventHandler):
         return max(frames, 0) * frame
 
     def _observe_delivery(self) -> None:
-        """Mark this stream slow once its audio is seen arriving far below real time.
+        """Track whether this stream's audio is arriving far below real time.
 
         Wyoming does not say which device is speaking, so the throttle has to be
-        measured per stream: audio seconds received divided by wall seconds.  It
-        is judged only after a while so Home Assistant's pre-roll burst and the
-        first chunk's timestamp cannot look slow.  Opt-in: off by default.
+        measured per stream: audio seconds received over wall seconds with the
+        longest stall removed, so one isolated stall never counts as slow.  The
+        state is reversible: below ``SLOW_FACTOR`` enters slow mode, at or above
+        ``SLOW_RECOVER_FACTOR`` leaves it again.  Opt-in: off by default.
         """
-        if not self._slow_client or self._endpointer is None or self._slow:
+        if not self._slow_client or self._endpointer is None:
             return
         arrival = self._arrival
-        if arrival.chunks < 2:
+        if arrival.chunks < 3:
             return
         wall = arrival.wall_seconds()
         if wall < SLOW_DETECT_SECONDS:
             return
-        factor = arrival.received_seconds / wall if wall > 0 else 0.0
-        if factor >= SLOW_FACTOR:
+        effective = wall - arrival.longest_gap
+        if effective <= 0:
             return
-        self._slow = True
-        _LOGGER.info(
-            "slow audio delivery: %.2fx real time over %.1f s; the stream now "
-            "ends after %.1f s of audio or a %.1f s gap without audio",
-            factor,
-            wall,
-            self._slow_seconds,
-            self._slow_seconds,
-        )
+        factor = arrival.received_seconds / effective
+        if not self._slow:
+            if factor >= SLOW_FACTOR:
+                return
+            self._slow = True
+            _LOGGER.info(
+                "slow audio delivery: %.2fx real time over %.1f s; the stream now "
+                "ends after %.1f s of audio or a %.1f s gap without audio",
+                factor,
+                effective,
+                self._slow_seconds,
+                self._slow_seconds,
+            )
+        elif factor >= SLOW_RECOVER_FACTOR:
+            self._slow = False
+            _LOGGER.info(
+                "audio delivery is back to %.2fx real time over %.1f s; leaving "
+                "slow mode",
+                factor,
+                effective,
+            )
 
     def _gap_seconds(self) -> float:
-        """Wall seconds without a chunk that end a detected-slow stream."""
-        return self._slow_seconds
+        """Wall seconds without a chunk that end the stream."""
+        return self._slow_seconds if self._slow else self._idle_seconds
 
     def _arm_delivery_guard(self) -> None:
-        """(Re)start the wall-clock gap bound for a detected-slow stream.
+        """(Re)start the wall-clock bound on hearing nothing for this stream.
 
-        Trailing silence only ends the command once 0.7 s of *audio* silence has
-        arrived, which is 3.5 s of wall time at 0.2x, and a client that stops
-        sending never delivers it.  This bounds the gap between chunks, not
-        silence: a slow chunk is still a sign of life.  Opt-in: off by default.
+        Applies to every stream, with or without VAD, and with slow_client off:
+        a stream whose client stops sending must end with what arrived instead
+        of hanging forever.  A slow stream keeps its shorter limit.  A zero-byte
+        chunk is not a sign of life and does not re-arm this.
         """
-        if self._closed or not self._slow or self._answered or self._endpointer is None:
+        if self._closed or self._answered:
             return
         self._cancel_delivery()
         self._guard_seq += 1
@@ -584,10 +744,17 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return
         if stream_id != self._stream_id:
             return
-        _LOGGER.info(
-            "no audio for %.1f s from a slow client; ending the stream",
-            self._gap_seconds(),
-        )
+        if self._slow:
+            _LOGGER.info(
+                "no audio for %.1f s from a slow client; ending the stream with "
+                "what arrived",
+                self._gap_seconds(),
+            )
+        else:
+            _LOGGER.info(
+                "no audio for %.1f s; ending the stream with what arrived",
+                self._gap_seconds(),
+            )
         # End of stream, not an acoustic end of speech: the audio that arrived
         # is still transcribed, and only a matching voice-stopped closes an
         # open voice-started.  The recheck is repeated under the lock, because
@@ -661,24 +828,38 @@ class ParakeetAsrHandler(AsyncEventHandler):
     def _stamp(self, stream_ms: int) -> int:
         return (self._clock_ms or 0) + stream_ms
 
-    async def _feed_stream(self, audio: bytes) -> None:
+    async def _feed_stream(self, audio: bytes, *, flush: bool = False) -> None:
         """Decode a streaming model while the user is still speaking."""
         stream = self._stream
         assert stream is not None
         frame = self._width * self._channels
         data = self._stream_carry + audio
         usable = len(data) - len(data) % frame if frame else 0
-        self._stream_carry = data[usable:]
+        complete = data[:usable]
+        batch_bytes = max(int(self._rate * STREAM_BATCH_SECONDS), 1) * frame
+        if not flush and len(complete) < batch_bytes:
+            self._stream_carry = data
+            return
+        self._stream_carry = b"" if flush else data[usable:]
         if not usable:
             return
         try:
-            samples = pcm_to_float32(data[:usable], self._width, self._channels)
-            started = time.perf_counter()
-            await self._run_worker(stream.accept, samples, self._rate)
-            self._stream_seconds += time.perf_counter() - started
+            samples = pcm_to_float32(complete, self._width, self._channels)
+            self._stream_seconds += await self._run_worker(
+                self._timed_stream_accept, stream, samples, self._rate
+            )
         except Exception:  # noqa: BLE001 - fall back to one decode at the end
             _LOGGER.exception("streaming decode failed; decoding at the end instead")
             self._stream = None
+
+    def _timed_stream_accept(
+        self, stream: StreamSession, samples: np.ndarray, rate: int
+    ) -> float:
+        # Only the compute inside the worker counts; waiting for the lock is not
+        # streaming decode time.
+        started = time.perf_counter()
+        stream.accept(samples, rate)
+        return time.perf_counter() - started
 
     def _reset(self) -> None:
         self._cancel_timers()
@@ -694,12 +875,23 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._have_format = False
         self._too_long = False
 
-    async def _finish(self, language: str) -> str:
-        """Decode the buffered utterance, returning "" on any failure."""
+    async def _finish(
+        self,
+        language: str,
+        *,
+        speech_start_seconds: float | None = None,
+        speech_end_seconds: float | None = None,
+        heard_speech: bool = False,
+    ) -> _Result:
+        """Decode the buffered utterance, returning an empty result on failure."""
         if not self._pcm:
             _LOGGER.debug("audio-stop with empty audio; sending empty transcript")
             self._reset()
-            return ""
+            return _Result("", "empty")
+
+        if self._stream is not None and self._stream_carry:
+            # Pending batch audio must reach the stream before it is finished.
+            await self._feed_stream(b"", flush=True)
 
         pcm = bytes(self._pcm)
         rate, width, channels = self._rate, self._width, self._channels
@@ -716,9 +908,15 @@ class ParakeetAsrHandler(AsyncEventHandler):
             _LOGGER.error(
                 "cannot convert PCM (width=%s channels=%s): %s", width, channels, err
             )
-            return ""
+            return _Result("", "error")
 
         seconds = len(samples) / rate if rate else 0.0
+        speech_start = (
+            speech_start_seconds * rate if speech_start_seconds is not None else None
+        )
+        speech_end = (
+            speech_end_seconds * rate if speech_end_seconds is not None else None
+        )
         try:
             return await self._run_worker(
                 self._decode,
@@ -729,10 +927,23 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 stream,
                 streamed,
                 arrival,
+                speech_start,
+                speech_end,
+                heard_speech,
             )
         except Exception:  # noqa: BLE001 - a decode failure must not kill the connection
             _LOGGER.exception("transcription failed; sending empty transcript")
-            return ""
+            return _Result("", "error")
+
+    def _log_diagnosis(
+        self, samples: np.ndarray, rate: int, arrival: ArrivalStats
+    ) -> Diagnosis:
+        diagnosis = diagnose(samples, rate, arrival)
+        _LOGGER.info(diagnosis.stream_line())
+        _LOGGER.info(diagnosis.level_line())
+        for warning in diagnosis.warnings():
+            _LOGGER.warning(warning)
+        return diagnosis
 
     def _decode(
         self,
@@ -743,22 +954,45 @@ class ParakeetAsrHandler(AsyncEventHandler):
         stream: StreamSession | None = None,
         streamed: float = 0.0,
         arrival: ArrivalStats | None = None,
-    ) -> str:
-        """Diagnose, record, voice-lock check and decode, in a worker thread."""
-        diagnosis = diagnose(samples, rate, arrival or ArrivalStats())
-        _LOGGER.info(diagnosis.stream_line())
-        _LOGGER.info(diagnosis.level_line())
-        for warning in diagnosis.warnings():
-            _LOGGER.warning(warning)
-        text, outcome = self._recognise(
-            samples, rate, language, seconds, stream, streamed, arrival
-        )
-        if self._recorder is not None:
-            try:
-                self._recorder.save(samples, rate, diagnosis, text, outcome)
-            except OSError:
-                _LOGGER.exception("could not save recording")
-        return text
+        speech_start: float | None = None,
+        speech_end: float | None = None,
+        heard_speech: bool = False,
+    ) -> _Result:
+        """Diagnose, voice-lock check and decode, in a worker thread."""
+        diagnosis = self._log_diagnosis(samples, rate, arrival or ArrivalStats())
+        if stream is None:
+            loudest = loudest_frame_dbfs(samples, rate)
+            if not heard_speech and loudest < SILENCE_DBFS:
+                _LOGGER.info(
+                    "silence: loudest 20 ms frame %.0f dBFS; skipping decode",
+                    loudest,
+                )
+                return _Result("", "silence", samples, rate, diagnosis)
+
+        trimmed: np.ndarray | None = None
+        decoded_seconds: float | None = None
+        if stream is None and speech_start is not None and speech_end is not None:
+            start, end = trim_silence(samples, rate, speech_start, speech_end)
+            if start > 0 or end < len(samples):
+                trimmed = samples[start:end]
+                decoded_seconds = len(trimmed) / rate if rate else 0.0
+
+        try:
+            text, outcome = self._recognise(
+                samples,
+                rate,
+                language,
+                seconds,
+                stream,
+                streamed,
+                arrival,
+                trimmed,
+                decoded_seconds,
+            )
+        except Exception:  # noqa: BLE001 - keep the diagnosis and record the failure
+            _LOGGER.exception("transcription failed; sending empty transcript")
+            return _Result("", "error", samples, rate, diagnosis)
+        return _Result(text, outcome, samples, rate, diagnosis)
 
     def _recognise(
         self,
@@ -769,6 +1003,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
         stream: StreamSession | None,
         streamed: float,
         arrival: ArrivalStats | None = None,
+        trimmed: np.ndarray | None = None,
+        decoded_seconds: float | None = None,
     ) -> tuple[str, str]:
         """Voice-lock check plus decode; returns (text, outcome)."""
         lock = self._voice_lock
@@ -778,7 +1014,14 @@ class ParakeetAsrHandler(AsyncEventHandler):
             started = time.perf_counter()
             embedding = lock.embed(samples, rate)
             check_ms = (time.perf_counter() - started) * 1000
-            if lock.enrolled:
+            if embedding is None:
+                if lock.enrolled:
+                    _LOGGER.info(
+                        "voice lock: too little audio for a voiceprint; rejecting"
+                    )
+                    return "", "rejected"
+                voice = ", voice unverifiable"
+            elif lock.enrolled:
                 score = lock.score(embedding)
                 if score < lock.threshold:
                     _LOGGER.info(
@@ -798,7 +1041,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
         if stream is not None:
             text = stream.finish()
         else:
-            text = self._transcriber.transcribe(samples, rate, language).strip()
+            audio = trimmed if trimmed is not None else samples
+            text = self._transcriber.transcribe(audio, rate, language).strip()
         decode = time.perf_counter() - started
 
         timing = f"decode {decode * 1000:.0f} ms"
@@ -807,6 +1051,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 f"decode {decode * 1000:.0f} ms after speech "
                 f"+ {streamed * 1000:.0f} ms while speaking"
             )
+        if decoded_seconds is not None:
+            timing += f", decoded {decoded_seconds:.1f}s"
         wall = arrival.wall_seconds() if arrival is not None else 0.0
         factor = seconds / wall if wall > 0 else 0.0
         _LOGGER.info(
@@ -824,3 +1070,75 @@ class ParakeetAsrHandler(AsyncEventHandler):
         if lock is not None and embedding is not None and text and not lock.enrolled:
             lock.enrol(embedding, seconds)
         return text, "ok" if text else "empty"
+
+    def _no_speech_result(self) -> _Result | None:
+        """Diagnose an empty answer's audio; runs in its own thread."""
+        pcm = bytes(self._pcm)
+        if not pcm:
+            return None
+        rate, width, channels = self._rate, self._width, self._channels
+        arrival = self._arrival
+        arrival.freeze()
+
+        def analyse() -> _Result | None:
+            try:
+                samples = pcm_to_float32(pcm, width, channels)
+            except ValueError as err:
+                _LOGGER.error(
+                    "cannot convert PCM (width=%s channels=%s): %s",
+                    width,
+                    channels,
+                    err,
+                )
+                return None
+            diagnosis = self._log_diagnosis(samples, rate, arrival)
+            return _Result("", "no_speech", samples, rate, diagnosis)
+
+        return analyse()
+
+    async def _empty_audio_result(self) -> _Result | None:
+        # Numpy work off the event loop and without the shared decode lock: an
+        # empty answer must not wait behind another connection's transcription.
+        return await asyncio.to_thread(self._no_speech_result)
+
+    def _save_recording(self, result: _Result) -> None:
+        recorder = self._recorder
+        if (
+            recorder is None
+            or result.samples is None
+            or result.diagnosis is None
+            or not len(result.samples)
+        ):
+            return
+        try:
+            recorder.save(
+                result.samples,
+                result.rate,
+                result.diagnosis,
+                result.text,
+                result.outcome,
+            )
+        except Exception:  # noqa: BLE001 - a failed save must not touch the answer
+            _LOGGER.exception("could not save recording")
+
+    def _schedule_save(self, result: _Result) -> None:
+        if (
+            self._recorder is None
+            or result.samples is None
+            or result.diagnosis is None
+            or not len(result.samples)
+        ):
+            return
+        task = asyncio.get_running_loop().create_task(
+            asyncio.to_thread(self._save_recording, result)
+        )
+        self._saves.add(task)
+        task.add_done_callback(self._save_done)
+
+    def _save_done(self, task: asyncio.Task) -> None:
+        self._saves.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            _LOGGER.error("saving recording failed: %s", error, exc_info=error)

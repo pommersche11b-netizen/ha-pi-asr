@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -125,3 +127,78 @@ def test_arrival_wall_is_frozen_at_the_last_chunk() -> None:
     # A later clock read (decode time) must not extend the wall figure.
     assert arrival.wall_seconds() == pytest.approx(2.0)
     assert arrival.wall_seconds() == pytest.approx(2.0)
+
+
+def test_freeze_counts_the_trailing_gap_into_longest_gap() -> None:
+    arrival = ArrivalStats(clock=_clock([0.0, 1.0, 4.0]))
+    arrival.chunk(0.5)
+    arrival.chunk(0.5)
+    arrival.freeze()
+
+    assert arrival.wall_seconds() == pytest.approx(4.0)
+    assert arrival.longest_gap == pytest.approx(3.0)
+
+
+def test_digital_zero_frames_are_reported_without_inventing_a_noise_floor() -> None:
+    zeros = np.zeros(RATE * 2, dtype=np.float32)
+    samples = np.concatenate((zeros, _sine()))
+    diagnosis = diagnose(samples, RATE, _arrival(0.5, 8, 4.0))
+
+    assert diagnosis.zero_percent == pytest.approx(50.0, abs=1.0)
+    assert diagnosis.noise_dbfs == pytest.approx(-60.0, abs=2.0)
+    assert diagnosis.speech_dbfs == pytest.approx(-23.0, abs=1.0)
+    assert "50% digital silence (noise gate?)" in diagnosis.level_line()
+    assert not any("signal-to-noise" in warning for warning in diagnosis.warnings())
+    assert not any("noise floor" in warning for warning in diagnosis.warnings())
+
+
+def test_all_zero_audio_uses_the_dbfs_floor_and_keeps_the_no_speech_warning() -> None:
+    diagnosis = diagnose(
+        np.zeros(RATE * 2, dtype=np.float32), RATE, _arrival(0.5, 4, 2.0)
+    )
+
+    assert diagnosis.speech_dbfs == pytest.approx(-96.0)
+    assert diagnosis.noise_dbfs == pytest.approx(-96.0)
+    assert diagnosis.zero_percent == pytest.approx(100.0)
+    assert "100% digital silence (noise gate?)" in diagnosis.level_line()
+    assert any("no audible speech" in w for w in diagnosis.warnings())
+
+
+def test_tag_stays_filename_safe_and_short() -> None:
+    diagnosis = diagnose(_sine(), RATE, _arrival(0.5, 4, 2.0))
+    tag = diagnosis.tag()
+
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", tag)
+    assert len(tag) <= 20
+
+
+def test_one_stall_only_yields_the_gap_warning() -> None:
+    # Normal 1 s chunks, then one 6 s stall before 1 s of further normal chunks.
+    arrival = ArrivalStats(clock=_clock([0.0, 1.0, 2.0, 3.0, 9.0, 10.0]))
+    for _ in range(5):
+        arrival.chunk(1.0)
+    arrival.freeze()
+
+    diagnosis = diagnose(_sine(), RATE, arrival)
+    warnings = diagnosis.warnings()
+
+    assert diagnosis.longest_gap == pytest.approx(6.0)
+    assert any("gap between audio chunks" in warning for warning in warnings)
+    assert not any("slower than it is recorded" in warning for warning in warnings)
+
+
+def test_slow_delivery_wording_names_device_or_network() -> None:
+    diagnosis = diagnose(_sine(), RATE, _arrival(0.5, 4, 12.0))
+
+    assert any(
+        "the device or network delivers audio slower than it is recorded" in warning
+        for warning in diagnosis.warnings()
+    )
+
+
+def test_noise_gated_speech_gets_no_noise_warnings() -> None:
+    samples = np.concatenate((np.zeros(RATE * 2, dtype=np.float32), _sine()))
+    diagnosis = diagnose(samples, RATE, ArrivalStats())
+    assert not [w for w in diagnosis.warnings() if "noise" in w]
+    assert "noise floor n/a, SNR n/a" in diagnosis.level_line()
+    assert diagnosis.tag().startswith("gated_")

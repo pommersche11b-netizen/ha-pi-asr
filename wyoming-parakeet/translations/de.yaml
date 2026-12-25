@@ -11,17 +11,15 @@ configuration:
       nemotron-int8 steht unter der NVIDIA Open Model License: https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/ |
       cohere-nano-int8 ist Apache-2.0: https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/LICENSE und https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/NOTICE.md |
       Alles, auch Bibliotheken: https://github.com/pommersche11b-netizen/ha-pi-asr/blob/main/wyoming-parakeet/THIRD_PARTY_NOTICES.md
-  clean_transcript:
-    name: Bereinigtes Transkript (Cohere)
-    description: >-
-      Nur für cohere-nano-int8. An lässt Füllwörter wie „äh“ weg (empfohlen). Aus behält sie. Wiederholte Wörter bleiben in beiden Fällen.
   num_threads:
     name: CPU-Threads
-    description: Threads für die Transkription (4 auf einem Raspberry Pi 4).
+    description: >-
+      Threads für die Transkription, 1 bis 16. 4 ist richtig für einen Raspberry Pi 4;
+      niedriger einstellen, wenn Home Assistant zu wenig Rechenzeit bekommt.
   max_seconds:
     name: Maximale Länge einer Äußerung
     description: >-
-      Längste angenommene Äußerung, gezählt in Audio-Sekunden. Wenn das Limit erreicht
+      Längste angenommene Äußerung, gezählt in Audio-Sekunden (5 bis 300). Wenn das Limit erreicht
       ist, wird das bereits Eingegangene transkribiert; ein langsam hochladendes Gerät
       kann dafür in Echtzeit deutlich länger brauchen.
   vad:
@@ -33,12 +31,15 @@ configuration:
     name: Sekunden Stille
     description: >-
       Wie lange du schweigen musst, bis der Befehl als beendet gilt (bei aktiver
-      Sprachaktivitätserkennung). Standard in Home Assistant: 0,7.
+      Sprachaktivitätserkennung). Standard in Home Assistant: 0,7. Auf etwa 1,0 erhöhen,
+      wenn Befehle in Sprechpausen abgeschnitten werden.
   vad_threshold:
     name: Schwelle der Spracherkennung
     description: >-
-      Wie sicher Silero sein muss, dass jemand spricht (0,1–0,95). Höher setzen (0,6–0,7)
-      bei lauten oder rauschenden Mikrofonen, die nie aufhören zu sprechen.
+      Wie sicher Silero sein muss, dass jemand spricht (0,1–0,95); Standard ist 0,5.
+      Höher setzen (0,6–0,7) bei lauten oder rauschenden Mikrofonen, die nie aufhören
+      zu sprechen. Werte über etwa 0,6 können leise Wörter verpassen und Befehle
+      abschneiden.
   slow_client:
     name: Kompatibilität für langsame Geräte
     description: >-
@@ -49,7 +50,7 @@ configuration:
   slow_client_seconds:
     name: Zeitlimit für langsame Geräte
     description: >-
-      Bei erkannten langsamen Streams nach dieser Anzahl empfangener Audiosekunden
+      Gilt nur, solange ein Stream langsam ist: nach dieser Anzahl empfangener Audiosekunden
       oder einer ebenso langen Sendepause transkribieren. Ein kurzes Limit kann
       längere Befehle abschneiden.
   voice_lock:
@@ -72,10 +73,17 @@ configuration:
     description: >-
       Die gelernte Stimme beim nächsten Start vergessen und aus den nächsten Befehlen neu
       lernen. Danach wieder ausschalten.
+  clean_transcript:
+    name: Bereinigtes Transkript (Cohere)
+    description: >-
+      Nur für cohere-nano-int8. An lässt Füllwörter wie „äh“ weg (empfohlen). Aus behält sie. Wiederholte Wörter bleiben in beiden Fällen.
   debug_recordings:
     name: Aufnahmen zur Fehlersuche behalten
     description: >-
       Die letzten N Befehle als WAV-Dateien zur Fehlersuche behalten; herunterladen über
-      die Open Web UI. 0 = aus und löscht sie. Aufnahmen sind rohes Raum-Audio.
+      „Benutzeroberfläche öffnen“. 0 = aus und löscht sie. Aufnahmen sind rohes Raum-Audio.
   log_level:
     name: Protokollstufe
+    description: >-
+      Wie viel ins Protokoll geschrieben wird: DEBUG ergänzt technische Details, INFO
+      ist der Standard, WARNING und ERROR behalten nur Probleme.

@@ -139,6 +139,22 @@ class Endpointer:
         """``voice-started`` was reported and ``voice-stopped`` was not."""
         return self._started_at is not None and self.stopped_at is None
 
+    @property
+    def speech_start_seconds(self) -> float | None:
+        """True speech start (first window minus the minimum speech length)."""
+        if self._started_at is None:
+            return None
+        start = max(self._started_at - int(MIN_SPEECH_SECONDS * VAD_SAMPLE_RATE), 0)
+        return start / VAD_SAMPLE_RATE
+
+    @property
+    def speech_end_seconds(self) -> float | None:
+        """Where speech really stopped, without the endpointer's silence."""
+        if self.stopped_at is None:
+            return None
+        end = self.stopped_at - self.silence_seconds * VAD_SAMPLE_RATE
+        return max(end, 0.0) / VAD_SAMPLE_RATE
+
     def process(self, samples: np.ndarray) -> list[VadEvent]:
         """Feed samples; return the start/stop transitions they caused.
 
@@ -167,15 +183,17 @@ class Endpointer:
                 self._stop_at = self._samples
             self._speaking = speaking
 
-            if (
-                self._stop_at is not None
-                and self._started_at is not None
-                and self._samples - self._started_at >= self._min_command
-            ):
-                self.stopped_at = self._stop_at
-                events.append(VadEvent("stopped", self._ms(self._stop_at)))
-                self._pending = np.zeros(0, dtype=np.float32)
-                return events
+            if self._stop_at is not None and self._started_at is not None:
+                # The minimum command is counted from true speech start, not
+                # from the first detection window, so short commands end sooner.
+                speech_start = max(
+                    self._started_at - int(MIN_SPEECH_SECONDS * VAD_SAMPLE_RATE), 0
+                )
+                if self._samples - speech_start >= self._min_command:
+                    self.stopped_at = self._stop_at
+                    events.append(VadEvent("stopped", self._ms(self._stop_at)))
+                    self._pending = np.zeros(0, dtype=np.float32)
+                    return events
         self._pending = buffer[offset:].copy()
         return events
 

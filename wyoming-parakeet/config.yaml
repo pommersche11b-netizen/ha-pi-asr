@@ -1,7 +1,7 @@
 name: "Wyoming Parakeet ASR"
 slug: wyoming_parakeet
 description: "Parakeet / Canary / Cohere speech-to-text (English or multilingual) via the Wyoming protocol."
-version: "0.7.1"
+version: "0.8.0"
 arch:
   - aarch64
   - amd64
@@ -11,6 +11,8 @@ init: false
 
 ports:
   "10300/tcp": 10300
+ports_description:
+  "10300/tcp": "Wyoming protocol (speech-to-text)"
 
 map:
   - share:rw
@@ -20,6 +22,8 @@ ingress_port: 8099
 panel_icon: mdi:waveform
 panel_title: Parakeet
 
+watchdog: "http://[HOST]:[PORT:8099]/health"
+
 discovery:
   - wyoming
 
@@ -28,7 +32,6 @@ homeassistant_api: false
 
 options:
   variant: "tdt-int8"
-  clean_transcript: true
   num_threads: 4
   max_seconds: 30
   vad: true
@@ -40,14 +43,14 @@ options:
   voice_lock_samples: 3
   voice_lock_threshold: 0.5
   voice_lock_reset: false
+  clean_transcript: true
   debug_recordings: 0
   log_level: "INFO"
 
 schema:
   variant: list(tdt-int8|ctc-int8|tdt-fp32|ctc-fp32|parakeet-v3-int8|canary-int8|nemotron-int8|cohere-nano-int8)
-  clean_transcript: bool
-  num_threads: int(1,4)
-  max_seconds: int(5,120)
+  num_threads: int(1,16)
+  max_seconds: int(5,300)
   vad: bool
   vad_silence_seconds: float(0.1,5)
   vad_threshold: float(0.1,0.95)
@@ -57,5 +60,6 @@ schema:
   voice_lock_samples: int(1,20)
   voice_lock_threshold: float(0.05,0.95)
   voice_lock_reset: bool
+  clean_transcript: bool
   debug_recordings: int(0,500)
   log_level: list(DEBUG|INFO|WARNING|ERROR)

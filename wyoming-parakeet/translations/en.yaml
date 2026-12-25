@@ -11,19 +11,17 @@ configuration:
       nemotron-int8 is under the NVIDIA Open Model License: https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/ |
       cohere-nano-int8 is Apache-2.0: https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/LICENSE and https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/NOTICE.md |
       Everything, including libraries: https://github.com/pommersche11b-netizen/ha-pi-asr/blob/main/wyoming-parakeet/THIRD_PARTY_NOTICES.md
-  clean_transcript:
-    name: Clean transcript (Cohere)
-    description: >-
-      Only for cohere-nano-int8. On leaves out fillers such as "uh" (recommended). Off keeps them. Repeated words stay either way.
   num_threads:
     name: CPU threads
-    description: Threads used for transcription (4 on a Raspberry Pi 4).
+    description: >-
+      Threads used for transcription, 1 to 16. 4 is right for a Raspberry Pi 4;
+      lower it if Home Assistant gets starved.
   max_seconds:
     name: Maximum utterance length
     description: >-
-      Longest accepted utterance, counted in audio seconds. What arrived is transcribed
-      when the limit is reached; a device that uploads slowly can therefore take much
-      longer than this in real time.
+      Longest accepted utterance, counted in audio seconds (5 to 300). What arrived is
+      transcribed when the limit is reached; a device that uploads slowly can therefore
+      take much longer than this in real time.
   vad:
     name: Voice activity detection
     description: >-
@@ -33,12 +31,14 @@ configuration:
     name: Seconds of silence
     description: >-
       How long you must be silent before the command counts as finished (with voice
-      activity detection on). Home Assistant's default is 0.7.
+      activity detection on). Home Assistant's default is 0.7. Raise it to about 1.0 if
+      commands get cut off during pauses.
   vad_threshold:
     name: Speech detection threshold
     description: >-
-      How sure Silero must be that someone is speaking (0.1–0.95). Raise it (0.6–0.7) for
-      noisy or hissy microphones that never seem to stop talking.
+      How sure Silero must be that someone is speaking (0.1–0.95); 0.5 is the default.
+      Raise it (0.6–0.7) for noisy or hissy microphones that never seem to stop talking.
+      Values above about 0.6 can miss soft words and cut commands off.
   slow_client:
     name: Slow client compatibility
     description: >-
@@ -48,8 +48,8 @@ configuration:
   slow_client_seconds:
     name: Slow client timeout
     description: >-
-      For detected slow streams, transcribe after this many seconds of received audio
-      or this long without a chunk. A short limit can cut off longer commands.
+      Only applies while a stream is slow: transcribe after this many seconds of received
+      audio or this long without a chunk. A short limit can cut off longer commands.
   voice_lock:
     name: Voice lock
     description: >-
@@ -69,6 +69,10 @@ configuration:
     description: >-
       Forget the learned voice at the next start and learn it again from the next
       commands. Switch it off again afterwards.
+  clean_transcript:
+    name: Clean transcript (Cohere)
+    description: >-
+      Only for cohere-nano-int8. On leaves out fillers such as "uh" (recommended). Off keeps them. Repeated words stay either way.
   debug_recordings:
     name: Keep recordings for troubleshooting
     description: >-
@@ -76,3 +80,6 @@ configuration:
       UI. 0 = off and deletes them. Recordings are raw room audio.
   log_level:
     name: Log level
+    description: >-
+      How much is written to the log: DEBUG adds technical details, INFO is the default,
+      WARNING and ERROR keep only problems.
