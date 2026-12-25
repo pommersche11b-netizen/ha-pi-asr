@@ -146,6 +146,9 @@ def _model_kind(variant: str) -> str:
         return ""
 
 
+#: More skipped lines than this are only counted.
+_MAX_PROBLEMS = 50
+
 _HOWTO = (
     "<details{open}>\n<summary>How to use word lists</summary>\n"
     "<ol>\n"
@@ -214,7 +217,7 @@ def render_words(
 
     parts = ["<h2>Words</h2>"]
     status_text = status.summary()
-    if getattr(status, "phase", "ready") != "ready":
+    if getattr(status, "phase", "ready") not in ("ready", "failed"):
         status_text += " (model still loading)"
     parts.append(f'<p class="status">Status: {html.escape(status_text)}</p>')
     if error:
@@ -226,7 +229,10 @@ def render_words(
     elif not error:
         parts.append("<p>Changes apply to the next command.</p>")
     if problems:
-        items = "".join(f"<li>{html.escape(problem)}</li>" for problem in problems)
+        shown = [*problems[:_MAX_PROBLEMS]]
+        if len(problems) > len(shown):
+            shown.append(f"and {len(problems) - len(shown)} more")
+        items = "".join(f"<li>{html.escape(problem)}</li>" for problem in shown)
         parts.append(f'<h3>Lines that were skipped</h3><ul class="w">{items}</ul>')
     if not word_lists:
         parts.append(
@@ -254,13 +260,14 @@ def render_words(
         )
     booster = store.booster
     if kind in ("transducer", "streaming") and booster is not None:
-        if not getattr(booster, "enabled", True):
+        enabled = getattr(booster, "enabled", True)
+        if not enabled:
             parts.append(
                 '<p class="w">Boosting is unavailable for this model right '
-                "now, so these words only get spelling fixes:</p>"
+                "now, so your words only get spelling fixes.</p>"
             )
         left_out = store.unboosted
-        if left_out:
+        if enabled and left_out:
             items = "".join(f"<li>{html.escape(word)}</li>" for word in left_out)
             parts.append(
                 "<h3>Words this model cannot spell</h3>"
@@ -272,6 +279,7 @@ def render_words(
         '<form method="post" action="words">\n'
         '<label for="words">Your words</label>\n'
         '<textarea id="words" name="words" rows="12" autocapitalize="off" '
+        'autocorrect="off" '
         'spellcheck="false" placeholder="Jellyfin = jelly fin, jellifant">'
         f"{_textarea_body(words)}</textarea>\n"
     )

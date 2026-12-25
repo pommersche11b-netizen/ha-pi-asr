@@ -267,11 +267,12 @@ The log shows a changed transcript on the same `word list: 'old' -> 'new'` line.
 | Room words that sound like other rooms | `kitchens lights` -> `kitchen lights`, `bass lights` -> `bath lights`, `bet room` -> `bedroom`, `kits room` -> `kids room` | `bad room` (it can mean bedroom or bathroom), `path lights` (a real garden device), `take the chicken off`, `bedroom`/`bathroom` (never swapped), `kids room` (already right), `chicken recipe` (no light or on/off follows) |
 | Curtains, heating and volume | `clothes certain` -> `close curtain`, `eating to 21` -> `heating to 21`, `william up` -> `volume up` | `close certain windows` (the word does not end the command or come before a value) |
 | Media, queue and whole commands | `plate some music` -> `play some music`, `add milk to the cue` -> `add milk to the queue`, `Paws.` -> `Pause.` | `play Blade Runner` and `blade runner` (not a misheard `play` + media word), `add milk to the list` (not `to the q/cue/cute`), `unmute`, `and mute`, `on mute`, `what is the mood` (only whole single-word utterances are changed), `John Lennon` |
-| A number with a glued `for` or `to` | `timer 420 minutes` -> `timer for 20 minutes`, `set the lights 220 percent` -> `set the lights to 20 percent`, `set the heating 220 degrees` -> `set the heating to 20 degrees` | `set a timer for 420 minutes` (`for` is already there), `turn on the lights at 245` (a time), `25`, `28`, `15`, `50`, `13`–`19` and `30`–`90` (ordinary numbers are never rewritten), `set the heating 240 degrees` (out of range for degrees) |
+| A new timer with a glued `for` | `timer 420 minutes` -> `timer for 20 minutes` | `set a timer for 420 minutes` (`for` is already there), `cancel the timer 415 minutes left`, and every other number: `15`/`50`, `13`–`19`/`30`–`90`, `25`, `245` |
 
 ### Let your assistant ask back
 
-Apart from a glued `for` or `to` (last row), numbers stay as heard, because a level or timer that sounds
+Apart from that timer, numbers stay as heard. "Volume to 45" can arrive as `volume 245`, but
+only the assistant knows that 245 is impossible for this device, and a level or timer that sounds
 odd can still be the one you meant. With a conversation agent, add an instruction such as:
 "When I set a timer or a level, repeat the number back first if it could be heard as 13 to
 19 or 30 to 90, as 15 instead of 50, or as 25 instead of 'to 5'. If 'all lights' and 'hall
@@ -366,7 +367,7 @@ like, and the transcript:
 ```
 stream: 2.8s audio in 2.9s wall (0.97x real time), 43 chunks, longest gap 0.08s
 level: speech -24 dBFS, noise floor -58 dBFS, SNR 34 dB, clipped 0.0%, DC offset 0.001
-transcript (2.8s audio in 2.9s wall, 0.97x, decode 410 ms, RTF 0.15, pipeline language de): Licht an
+transcript (2.8s audio in 2.9s wall, 0.97x, decode 410 ms, 146 ms per audio second (average 151 over 12), RTF 0.15, tdt-int8, word lists on (65 words, strength normal), pipeline language de): Licht an
 ```
 
 - **stream**: audio length, how long it took to arrive, the number of chunks and the
@@ -385,6 +386,12 @@ transcript (2.8s audio in 2.9s wall, 0.97x, decode 410 ms, RTF 0.15, pipeline la
   the line adds `, decoded X.Xs` for the trimmed length that was actually decoded.
   **RTF** is decode time divided by the full audio length:
   0.15 means a 2.8 s command took 0.42 s.
+- **ms per audio second**: decode time per second of audio that was really decoded, so short
+  and long commands can be compared, with the average since the start.
+- **word lists**: off, or on with the number of words and the strength. `fixes only` means the
+  model cannot be boosted. To see what the setting costs on your machine, say about ten
+  commands with **Word lists** on, switch it off, restart, say them again, and compare the two
+  averages.
 - **pipeline language**: the language set on the Assist pipeline. `parakeet-v3-int8`
   detects the spoken language itself, so `en` here does not mean German was heard as
   English. `canary-int8` uses this language, and the English-only models ignore it.

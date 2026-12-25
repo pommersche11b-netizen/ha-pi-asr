@@ -21,9 +21,9 @@ def _toml_version(path: Path) -> str:
 
 def test_version_agrees_across_config_module_and_pyproject() -> None:
     config = yaml.safe_load((_ROOT / "config.yaml").read_text())
-    assert config["version"] == "0.9.0"
-    assert __version__ == "0.9.0"
-    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.9.0"
+    assert config["version"] == "0.9.1"
+    assert __version__ == "0.9.1"
+    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.9.1"
 
 
 def test_config_option_order_schema_ports_and_watchdog() -> None:

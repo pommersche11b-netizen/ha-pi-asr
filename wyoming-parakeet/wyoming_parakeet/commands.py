@@ -2,8 +2,9 @@
 
 Pure text work, no sherpa import.  The rules only touch a word when its
 neighbours make the intended command clear, so ordinary sentences are left
-alone.  Numbers are never chosen or rewritten on their own; a value is only
-moved back after a preposition that the speech recogniser glued on to it.
+alone.  Numbers stay as heard: whether 245 means "to 45" depends on the device,
+which only the assistant knows.  The one exception is a new timer whose "for" was
+heard as a leading 4.
 
 Applied after :class:`wyoming_parakeet.words.Corrector`, only for English.
 """
@@ -176,6 +177,9 @@ _G_LIGHT = re.compile(
 )
 _G_START_RE = re.compile(_START + r"(?:turn|switch|dim|set)\b", re.IGNORECASE)
 
+#: "set the table right" is no light.
+_SET_RIGHT_RE = re.compile(_START + r"set\b.*\bright\s*[.,!?]*\s*$", re.IGNORECASE)
+
 # h: rooms
 _H_WHOLE = re.compile(r"\b(?P<t>whole|hole)\b(?=\s+" + _LIGHTS + r")", re.IGNORECASE)
 _H_CHICKEN_LIGHTS = re.compile(
@@ -228,10 +232,30 @@ _K_VOLUME = re.compile(
 )
 
 
+def _f_guard(match: re.Match[str], text: str) -> bool:
+    """A room, "the" or nothing in front; "the cat likes off" stays."""
+    before = text[: match.start()].strip()
+    if not before or _G_START_RE.match(text):
+        return True
+    return bool(
+        re.search(
+            r"\b(?:the|all|whole|hole|" + _ROOM_WORD + r")$", before, re.IGNORECASE
+        )
+    )
+
+
 def _g_guard(match: re.Match[str], text: str) -> bool:
+    if _SET_RIGHT_RE.match(text):
+        return False
     if _G_START_RE.match(text):
         return True
     return not text[: match.start()].strip()
+
+
+def _j_guard(match: re.Match[str], text: str) -> bool:
+    """A command, or "bedroom it off" / "the bedroom it off" on its own."""
+    before = text[: match.start()].strip().casefold()
+    return before in ("", "the") or bool(_G_START_RE.match(text))
 
 
 def _i_new(match: re.Match[str], old: str) -> str:
@@ -271,7 +295,9 @@ def _i_sub(text: str) -> str:
 
 
 def _apply_nouns(text: str) -> str:
-    text = _sub(_F_LIGHTS_END, text, new=lambda m, old: _case(old, "lights"))
+    text = _sub(
+        _F_LIGHTS_END, text, guard=_f_guard, new=lambda m, old: _case(old, "lights")
+    )
     text = _sub(_F_LIGHTS_THE, text, new=lambda m, old: _case(old, "lights"))
     text = _sub(_G_LIGHT, text, guard=_g_guard, new=lambda m, old: _case(old, "light"))
     text = _sub(_H_WHOLE, text, new=lambda m, old: _case(old, "hall"))
@@ -281,11 +307,13 @@ def _apply_nouns(text: str) -> str:
     )
     text = _sub(_H_BATH, text, new=lambda m, old: _case(old, "bath"))
     text = _sub(_H_BEDROOM, text, new=lambda m, old: _case(old, "bedroom"))
-    text = _sub(_H_BED, text, new=lambda m, old: _case(old, "bed"))
+    text = _sub(_H_BED, text, guard=_g_guard, new=lambda m, old: _case(old, "bed"))
     text = _sub(_H_KIDS, text, new=lambda m, old: _case(old, "kids room"))
     text = _i_sub(text)
     text = _sub(_J_EATING, text, new=lambda m, old: _case(old, "heating"))
-    text = _sub(_J_ROOM_IT, text, new=lambda m, old: _case(old, "heating"))
+    text = _sub(
+        _J_ROOM_IT, text, guard=_j_guard, new=lambda m, old: _case(old, "heating")
+    )
     text = _sub(_K_VOLUME, text, new=lambda m, old: _case(old, "volume"))
     return text
 
@@ -296,7 +324,7 @@ def _apply_nouns(text: str) -> str:
 # a: off
 _A_OFF = re.compile(
     _START
-    + r"(?:turn|switch)\s+(?:(?:it|them|that|all)\s+)?(?P<t>of)\b"
+    + r"(?:turn|switch)\s+(?:(?:it|them|that)\s+)?(?P<t>of)\b"
     + r"(?=(?:\s*[.,!?]*\s*$)|\s+(?:the|my|all|a)\b|\s+"
     + _DEVICE
     + r")",
@@ -390,6 +418,9 @@ _N_QUEUE = re.compile(
 _N_START_RE = re.compile(_START + r"(?:add|put)\b", re.IGNORECASE)
 
 # o: timer with a glued "for"
+_O_NEW_TIMER = re.compile(
+    _START + r"(?:(?:set|start|create|make)\b.*?)?\btimer\b", re.IGNORECASE
+)
 _TIMER_NNS = "10|15|20|25|30|35|40|45|50|55"
 _O_TIMER_4NN = re.compile(
     r"\btimer\s+(?P<t>4(?P<nn>"
@@ -406,22 +437,25 @@ _O_TIMER_FOUR = re.compile(
     re.IGNORECASE,
 )
 
-# p: a glued "to" in front of an impossible level
-_P_GLUED = re.compile(
-    r"\b(?:(?:2(?P<nn1>[1-9][0-9]))|(?:two\s+(?P<nn2>[1-9][0-9])))\b",
-    re.IGNORECASE,
+
+_CLAUSE_RE = re.compile(
+    r"\b(?:before|after|when|while|until|if|because)\b", re.IGNORECASE
 )
-_P_PERCENT = re.compile(r"\s*(?:percent\b|%)", re.IGNORECASE)
-_P_DEGREES = re.compile(r"\s*(?:degrees?|°)", re.IGNORECASE)
-_P_END = re.compile(r"\s*[.,!?]*\s*$")
-_P_START_RE = re.compile(_START + r"(?:dim|set|turn)\b", re.IGNORECASE)
-_P_LEVEL_RE = re.compile(
-    r"\b(?:" + _LIGHTS_BODY + r"|volume|brightness)\b", re.IGNORECASE
+_VERB_RE = re.compile(
+    r"\b(?:set|turn|switch|dim|make|put|change|bring)\b", re.IGNORECASE
 )
-_P_HEAT_RE = re.compile(r"\b(?:heating|thermostat|temperature)\b", re.IGNORECASE)
-#: Words that already introduce the number: "at 245" is a time.
-_P_INTRODUCED = re.compile(
-    r"\b(?:to|by|at|until|till|before|after|from|since|for|in|channel|number|scene)\s*$",
+#: What may follow "turned off": a device and at most a level, not a story.
+_C_REST_RE = re.compile(
+    r"(?:\s+"
+    + _WORD
+    + r"){0,4}\s+"
+    + _DEVICE
+    + r"(?:\s+(?:on|off|(?:to|by)\s+"
+    + _NUM
+    + r"(?:\s*%|\s+(?:percent|degrees))?))?"
+    + r"(?:\s+in\s+the\s+"
+    + _ROOM_WORD
+    + r")?(?:\s+please)?\s*[.,!?]*\s*$",
     re.IGNORECASE,
 )
 
@@ -432,13 +466,23 @@ def _a_guard(match: re.Match[str], text: str) -> bool:
     return bool(_A_EXACT_IT_OF.match(text))
 
 
+def _b_guard(match: re.Match[str], text: str) -> bool:
+    """Not with an "off" later, and not across a new clause."""
+    return not re.search(r"\boff\b", text[match.end() :], re.IGNORECASE) and not (
+        _CLAUSE_RE.search(match.group(0))
+    )
+
+
+def _d_guard(match: re.Match[str], text: str) -> bool:
+    """ "in the bedroom set the lights to 50" already has its verb."""
+    return not _VERB_RE.search(text[match.end("t") : match.end()])
+
+
 def _c_turned_guard(match: re.Match[str], text: str) -> bool:
     rest = text[match.end() :]
     if re.match(r"\s*(?:on|off)?\s*[.,!?]*\s*$", rest, re.IGNORECASE):
         return True
-    return bool(
-        re.match(r"(?:\s+" + _WORD + r"){0,4}\s+" + _DEVICE, rest, re.IGNORECASE)
-    )
+    return bool(_C_REST_RE.match(rest))
 
 
 def _n_guard(match: re.Match[str], text: str) -> bool:
@@ -446,29 +490,10 @@ def _n_guard(match: re.Match[str], text: str) -> bool:
 
 
 def _o_guard(match: re.Match[str], text: str) -> bool:
+    if not _O_NEW_TIMER.match(text):
+        return False
     before = text[: match.start("t")]
     return not re.search(r"\bfor\s+$", before, re.IGNORECASE)
-
-
-def _p_new(match: re.Match[str], old: str) -> str:
-    text = match.string
-    prefix = text[: match.start()]
-    if _P_INTRODUCED.search(prefix):
-        return old
-    nn = match.group("nn1") or match.group("nn2")
-    rest = text[match.end() :]
-    replace = False
-    if _P_PERCENT.match(rest):
-        replace = True
-    elif _P_DEGREES.match(rest):
-        if 10 <= int(nn) <= 30 and _P_HEAT_RE.search(text):
-            replace = True
-    elif _P_END.match(rest):
-        if _P_START_RE.match(text) and _P_LEVEL_RE.search(text):
-            replace = True
-    if not replace:
-        return old
-    return _case(old, "to " + nn)
 
 
 def _apply_verbs(text: str) -> str:
@@ -483,9 +508,9 @@ def _apply_verbs(text: str) -> str:
     )
     text = _sub(_A_OFF, text, guard=_a_guard, new=lambda m, old: _case(old, "off"))
     text = _sub(_A_LIGHTS_OF, text, new=lambda m, old: _case(old, "off"))
-    text = _sub(_B_ON, text, new=lambda m, old: _case(old, "on"))
+    text = _sub(_B_ON, text, guard=_b_guard, new=lambda m, old: _case(old, "on"))
     text = _sub(_B_ON_END, text, new=lambda m, old: _case(old, "on"))
-    text = _sub(_D_DIM_NUM, text, new=lambda m, old: _case(old, "dim"))
+    text = _sub(_D_DIM_NUM, text, guard=_d_guard, new=lambda m, old: _case(old, "dim"))
     text = _sub(_D_DIM_END, text, new=lambda m, old: _case(old, "dim"))
     text = _sub(_E_SET_NUM, text, new=lambda m, old: _case(old, "set"))
     text = _sub(_E_SET_TIMER, text, new=lambda m, old: _case(old, "set"))
@@ -510,17 +535,6 @@ def _apply_timer(text: str) -> str:
     return text
 
 
-def _apply_glued_to(text: str) -> str:
-    if not _P_GLUED.search(text):
-        return text
-
-    def repl(match: re.Match[str]) -> str:
-        old = match.group(0)
-        return _p_new(match, old)
-
-    return _P_GLUED.sub(repl, text)
-
-
 def _fix_command(text: str) -> str:
     utterance = _fix_utterance(text)
     if utterance != text:
@@ -533,7 +547,6 @@ def _fix_command(text: str) -> str:
             break
     text = _apply_verbs(text)
     text = _apply_timer(text)
-    text = _apply_glued_to(text)
     return text
 
 

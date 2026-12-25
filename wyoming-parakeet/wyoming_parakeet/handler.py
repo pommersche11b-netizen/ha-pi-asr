@@ -29,6 +29,7 @@ from .diag import ArrivalStats, Diagnosis, diagnose, loudest_frame_dbfs
 from .models import get_variant, model_display_name, resolve_language
 from .protocols import StreamSession, Transcriber
 from .recordings import Recorder
+from .status import DecodeSpeed
 from .trim import trim_silence
 from .vad import VAD_SAMPLE_RATE, Endpointer, VadPool, silence_for
 from .voicelock import VoiceLock
@@ -130,6 +131,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         slow_client: bool = False,
         slow_client_seconds: float | None = None,
         idle_seconds: float = IDLE_SECONDS,
+        speed: DecodeSpeed | None = None,
     ) -> None:
         super().__init__(reader, writer)
         self._transcriber = transcriber
@@ -148,6 +150,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._too_long = False
         self._requested_language: str | None = None
 
+        self._speed = speed if speed is not None else DecodeSpeed()
         self._voice_lock = voice_lock
         self._recorder = recorder
         self._arrival = ArrivalStats()
@@ -270,7 +273,11 @@ class ParakeetAsrHandler(AsyncEventHandler):
             self._start_ms = audio_start.timestamp
             start_stream = getattr(self._transcriber, "start_stream", None)
             if start_stream is not None:
-                self._stream = start_stream()
+                try:
+                    self._stream = await self._run_worker(start_stream)
+                except Exception:  # noqa: BLE001 - fall back to one decode at the end
+                    _LOGGER.exception("no streaming session; decoding at the end")
+                    self._stream = None
             await self._start_vad()
             if (self._rate, self._width, self._channels) != (16000, 2, 1):
                 _LOGGER.warning(
@@ -1053,16 +1060,22 @@ class ParakeetAsrHandler(AsyncEventHandler):
             )
         if decoded_seconds is not None:
             timing += f", decoded {decoded_seconds:.1f}s"
+        words = getattr(self._transcriber, "word_state", "word lists off")
+        speed = self._speed.add(words, decode + streamed, decoded_seconds or seconds)
+        if speed:
+            timing += f", {speed}"
         wall = arrival.wall_seconds() if arrival is not None else 0.0
         factor = seconds / wall if wall > 0 else 0.0
         _LOGGER.info(
-            "transcript (%.1fs audio in %.1fs wall, %.2fx, %s, RTF %.2f, "
+            "transcript (%.1fs audio in %.1fs wall, %.2fx, %s, RTF %.2f, %s, %s, "
             "pipeline language %s%s): %s",
             seconds,
             wall,
             factor,
             timing,
             (decode + streamed) / seconds if seconds else 0.0,
+            self._variant,
+            words,
             language,
             voice,
             text,

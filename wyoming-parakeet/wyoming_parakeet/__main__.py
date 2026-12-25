@@ -20,7 +20,7 @@ from .discovery import announce
 from .handler import ParakeetAsrHandler
 from .protocols import Transcriber
 from .recordings import Recorder, serve_web
-from .status import HEARTBEAT_SECONDS, Status
+from .status import HEARTBEAT_SECONDS, DecodeSpeed, Status
 from .vad import VadPool
 from .voicelock import (
     DEFAULT_SAMPLES,
@@ -258,6 +258,7 @@ async def serve(
         recorder=recorder,
         slow_client=slow_client,
         slow_client_seconds=slow_client_seconds,
+        speed=DecodeSpeed(),
     )
     server = AsyncTcpServer(host=host, port=port)
     _LOGGER.info(

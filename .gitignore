@@ -30,3 +30,9 @@ notes/*.log
 voice_profile.json
 parakeet-debug/
 
+
+# Working notes about the maintainer's own setup; kept local.
+/handoff.md
+/notes/REPORT-0.6.1.md
+/notes/hermes-prompt-slow-*.md
+/notes/slow-client-follow-ups.md

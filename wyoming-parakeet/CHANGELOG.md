@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.9.1
+
+- Each `transcript` log line now shows the decode time per second of audio, the average since the
+  start, and whether word lists are on (with the number of words and the strength). Switch
+  `word_lists` off and on and compare the averages to see what it costs on your device.
+- Fix: `turn all of the lights on` was changed to `turn all off the lights on`.
+- Command fixes no longer change numbers such as `245` to `to 45`: that also hit real values
+  like `set brightness 255` or `room 212`. The documentation has a prompt text that lets
+  your assistant sort these out. `timer 420 minutes` is still repaired, for a new timer only.
+- Fix: sentences such as `the cat likes off` were changed to `lights off`.
+- Everyday words that sound like a listed name are kept, also in other languages: `dieser`
+  no longer becomes `Deezer`, `böse` `Bose`, `Dachböden` `Dachboden` or `hitting` `heating`.
+- Fix: `in the bedroom set the lights to 50` became `dim the bedroom set the lights to 50`, and
+  `turn in the bedroom light off` became `turn on`; a few more over-eager command fixes are gone.
+- Fix: a word with an unusual slash or colon (such as `AC／DC`) could disable boosting
+  for the whole list on `parakeet-v3-int8` and `nemotron-int8`.
+- Fix: `nemotron-int8` could be set up for one voice satellite while still decoding for another.
+- Fix: a listed `straße` now also replaces `strasse`; accents sent as separate characters work.
+- **Words** page: tabs are accepted, long lists of skipped lines are shortened, phones no longer
+  autocorrect your names, and a failed model is not shown as still loading.
+- Fix: a very long transcript could keep the command fixes busy for seconds.
+
 ## 0.9.0
 
 - New option `word_lists` (default on): list names the model gets wrong, brands, people or

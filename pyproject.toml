@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wyoming-parakeet"
-version = "0.9.0"
+version = "0.9.1"
 description = "NVIDIA Parakeet TDT-CTC 110M speech-to-text as a Wyoming service (Home Assistant add-on)"
 requires-python = ">=3.11"
 dependencies = [

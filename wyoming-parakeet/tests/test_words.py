@@ -254,6 +254,8 @@ def test_corrector_leaves_everyday_phrases_alone() -> None:
         "kitchen's",
         "play rumba music",
         "unify the lights",
+        "die böse Katze",
+        "der Tiber",
     ):
         assert fix(phrase) == phrase
 
@@ -359,3 +361,34 @@ def test_corrector_is_fast_for_500_entries_and_a_30_word_transcript() -> None:
 
     # The target is under 5 ms; measured well under 1 ms on a desktop.
     assert elapsed < 0.05
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mach das Licht in dieser Küche an",
+        "Sei nicht böse",
+        "La porte est codée",
+        "Il unifie les comptes",
+        "De boze hond blaft",
+        "vou dizer uma coisa",
+        "add raspberry pie to the shopping list",
+        "stop hitting the table",
+        "Die Dachböden sind kalt",
+        "Die Rollläden sind offen",
+    ],
+)
+def test_presets_keep_everyday_words_of_other_languages(text: str) -> None:
+    for preset in PRESETS:
+        assert Corrector(preset_entries(preset)).fix(text) == text
+
+
+def test_fix_composes_accents_and_restores_sharp_s() -> None:
+    entries, _ = parse("Café\nstraße = strasse")
+    assert Corrector(entries).fix("Cafe\u0301 strasse") == "Café straße"
+
+
+def test_parse_accepts_tabs() -> None:
+    entries, problems = parse("Zigbee\tHub")
+    assert problems == ()
+    assert entries[0].word == "Zigbee Hub"

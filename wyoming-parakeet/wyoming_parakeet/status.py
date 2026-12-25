@@ -73,3 +73,32 @@ class Status:
             parts.append(f"model {self.variant}")
         parts.append(f"VAD {self.vad}")
         return " · ".join(parts)
+
+
+class DecodeSpeed:
+    """Running decode speed since the start, kept apart per word list state.
+
+    Lets the log answer "what does this setting cost me": say a few commands with
+    word lists on, a few with them off, and compare the averages.
+    """
+
+    def __init__(self) -> None:
+        self._mutex = threading.Lock()
+        self._totals: dict[str, tuple[int, float, float]] = {}
+
+    def add(self, words: str, decode_seconds: float, audio_seconds: float) -> str:
+        """Record one command and return the text for its log line."""
+        if audio_seconds <= 0:
+            return ""
+        with self._mutex:
+            count, decode, audio = self._totals.get(words, (0, 0.0, 0.0))
+            count, decode, audio = (
+                count + 1,
+                decode + decode_seconds,
+                audio + audio_seconds,
+            )
+            self._totals[words] = (count, decode, audio)
+        return (
+            f"{decode_seconds / audio_seconds * 1000:.0f} ms per audio second "
+            f"(average {decode / audio * 1000:.0f} over {count})"
+        )

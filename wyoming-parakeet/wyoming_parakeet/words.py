@@ -264,6 +264,7 @@ def parse(text: str) -> tuple[tuple[Entry, ...], tuple[str, ...]]:
     seen_words: set[str] = set()
     normalised = text.replace("\r\n", "\n").replace("\r", "\n")
     for number, raw in enumerate(normalised.split("\n"), 1):
+        raw = raw.replace("\t", " ")  # pasted from a spreadsheet
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -321,7 +322,18 @@ _PUNCTUATION = frozenset(".,!?;:")
 
 #: Everyday words that sound like a preset entry (Roomba, UniFi, Markise); found
 #: by running a dictionary through the presets.  An explicit alias still works.
-_EVERYDAY = frozenset({("rumba",), ("unify",), ("marquise",)})
+_EVERYDAY = frozenset(
+    (word,)
+    for word in (
+        *("rumba", "unify", "marquise"),
+        "hitting",  # heating; only the command rules may change it, before a number
+        *("böse", "tiber", "thuja", "tuja", "bosse", "dieser"),  # German
+        *("bossé", "codée", "unifie", "unifié", "marrants"),  # French
+        *("boze", "bosé", "bozze", "tappo"),  # Dutch, Spanish, Italian
+        *("dizer", "disser", "boże", "bože", "kody", "kódy", "tuija"),  # others
+    )
+) | {("raspberry", "pie")}
+_UMLAUTS = frozenset("äöü")
 
 
 def key(s: str) -> str:
@@ -409,11 +421,15 @@ class Corrector:
             return None
         if _inflected(span_tokens, target_tokens):
             return None
+        if _UMLAUTS & set(span.lower()) and not _UMLAUTS & set(target.lower()):
+            # An umlaut is heard, not guessed: "Dachböden" is not "Dachboden".
+            return None
         return target
 
     def fix(self, text: str) -> str:
         if not text or not self._entries:
             return text
+        text = _nfc(text)
         matches = list(_TOKEN.finditer(text))
         if not matches:
             return text
@@ -450,7 +466,7 @@ class Corrector:
                 if (
                     target == target.lower()
                     and target != target.upper()
-                    and original.casefold() == target.casefold()
+                    and original.lower() == target.lower()
                 ):
                     # Listed word is all lowercase and only the case differs:
                     # keep the speaker's capitalisation ("Turn on" stays).

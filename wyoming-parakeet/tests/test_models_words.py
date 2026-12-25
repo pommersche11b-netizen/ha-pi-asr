@@ -428,3 +428,21 @@ def test_cli_word_list_defaults(tmp_path) -> None:
     )
     assert args.word_lists is True
     assert args.words_file == str(tmp_path / "words.json")
+
+
+def test_word_list_state_for_the_log(tmp_path) -> None:
+    store = WordStore(tmp_path / "words.json")
+    store.save(presets=(), strength="high", words="Tea\nCoffee")
+
+    assert models.word_list_state(None) == "word lists off"
+    assert models.word_list_state(store) == "word lists on (2 words, fixes only)"
+    store.set_booster(
+        models.WordBooster("transducer", _write_tokens(tmp_path / "tokens.txt", TOKENS))
+    )
+    assert models.word_list_state(store) == "word lists on (2 words, strength high)"
+
+
+@pytest.mark.parametrize("word", ["AC／DC", "Room ：bad", "Test ℅ home", "a/b", "a:b"])
+def test_hotword_separators_never_reach_sherpa(word: str) -> None:
+    chars = frozenset("ACDRTabcdehmorst/:")
+    assert models._encodable_form(word, chars) is None

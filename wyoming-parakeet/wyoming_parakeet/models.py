@@ -22,7 +22,7 @@ import sherpa_onnx
 
 from .commands import fix_command
 from .protocols import Transcriber
-from .words import Snapshot, WordStore
+from .words import FORBIDDEN_CHARACTERS, Snapshot, WordStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -323,13 +323,17 @@ def _token_characters(tokens_path: Path) -> frozenset[str]:
 
 def _strip_accents(word: str) -> str:
     word = word.replace("ß", "ss").replace("ẞ", "SS")
-    decomposed = unicodedata.normalize("NFKD", word)
+    decomposed = unicodedata.normalize("NFD", word)
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
 def _encodable_form(word: str, chars: frozenset[str]) -> str | None:
     def ok(value: str) -> bool:
-        return all(ch == " " or ch in chars for ch in value)
+        # "/" and ":" are sherpa's own separators; one would break the whole list.
+        return all(
+            ch == " " or (ch in chars and ch not in FORBIDDEN_CHARACTERS)
+            for ch in value
+        )
 
     if ok(word):
         return word
@@ -455,6 +459,17 @@ def _apply_fixes(
     return fixed
 
 
+def word_list_state(words: WordStore | None) -> str:
+    """Word list setting for the log: off, or on with what it does."""
+    if words is None:
+        return "word lists off"
+    snapshot = words.snapshot
+    booster = words.booster
+    boosting = booster is not None and getattr(booster, "enabled", True)
+    mode = f"strength {snapshot.strength}" if boosting else "fixes only"
+    return f"word lists on ({len(snapshot.entries)} words, {mode})"
+
+
 def _snapshot_of(words: WordStore | None) -> Snapshot | None:
     if words is None:
         return None
@@ -509,6 +524,10 @@ class ParakeetTranscriber:
     @property
     def variant(self) -> str:
         return self._variant
+
+    @property
+    def word_state(self) -> str:
+        return word_list_state(self._words)
 
     def transcribe(
         self, samples: np.ndarray, rate: int, language: str | None = None
@@ -634,6 +653,10 @@ class StreamingTranscriber:
     @property
     def variant(self) -> str:
         return self._variant
+
+    @property
+    def word_state(self) -> str:
+        return word_list_state(self._words)
 
     def start_stream(self) -> StreamingSession:
         snapshot = _snapshot_of(self._words)

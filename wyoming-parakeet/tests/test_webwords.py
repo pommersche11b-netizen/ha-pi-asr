@@ -280,10 +280,11 @@ def test_post_words_rejects_cross_site_and_bad_input(tmp_path: Path) -> None:
     store = WordStore(path)
     server, port = _serve(store)
     try:
-        code, _, _ = _post(
-            port, [("words", "Good"), ("strength", "normal")], site="cross-site"
-        )
-        assert code == 403
+        for site in ("cross-site", "same-site"):
+            code, _, _ = _post(
+                port, [("words", "Good"), ("strength", "normal")], site=site
+            )
+            assert code == 403
 
         code, _, _ = _post(port, [("words", "Good"), ("strength", "extreme")])
         assert code == 400

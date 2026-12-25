@@ -25,7 +25,7 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere a manylinux wheel 
   decoding, and digital silence is skipped.
 - Optional voice lock: learns your voice from your next few commands, then ignores
   other voices.
-- Optional word lists: edit names the model gets wrong under *Open Web UI → Words*;
+- Word lists (on by default, can be switched off): edit names the model gets wrong under *Open Web UI → Words*;
   they are boosted while decoding (TDT/streaming models) and spelling-fixed in the transcript
   for every model, starting with the next command.
 - Per-command diagnostics: `stream:` (arrival rate, gaps) and `level:` (SNR, noise floor,

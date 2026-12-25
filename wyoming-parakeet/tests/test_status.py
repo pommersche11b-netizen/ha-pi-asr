@@ -239,3 +239,15 @@ def test_page_reloads_itself_only_until_the_model_is_ready() -> None:
     assert b'http-equiv="refresh"' in _render_page(None, status)
     status.set_phase("ready")
     assert b'http-equiv="refresh"' not in _render_page(None, status)
+
+
+def test_decode_speed_averages_per_word_list_state() -> None:
+    from wyoming_parakeet.status import DecodeSpeed
+
+    speed = DecodeSpeed()
+
+    assert speed.add("on", 0.1, 2.0) == "50 ms per audio second (average 50 over 1)"
+    assert speed.add("on", 0.3, 2.0) == "150 ms per audio second (average 100 over 2)"
+    # Another state starts its own average; no audio is not a measurement.
+    assert speed.add("off", 0.1, 1.0) == "100 ms per audio second (average 100 over 1)"
+    assert speed.add("off", 0.1, 0.0) == ""

@@ -495,10 +495,11 @@ def make_handler(
             if not self._allowed():
                 return
             # Ingress frames the page same-origin; a missing header is allowed.
-            if self.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site":
+            site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
+            if site not in ("", "same-origin"):
                 self.send_error(403)
                 return
-            path = unquote(self.path.split("?", 1)[0]).strip("/")
+            path = unquote(self.path.split("?", 1)[0]).lstrip("/")
             if path == "words":
                 self._post_words(page_words)
             elif path == "delete" and recorder is not None and recorder.keep > 0:
