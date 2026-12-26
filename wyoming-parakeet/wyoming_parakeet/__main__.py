@@ -103,6 +103,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--section-decode",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "with --early-decode: keep pauses of 0.5 s or more with 4 s of speech "
+            "as finished sections and decode only the rest later"
+        ),
+    )
+    parser.add_argument(
         "--clean-transcript",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -254,6 +263,7 @@ async def serve(
     slow_client_seconds: float = 3.0,
     status: Status | None = None,
     early_decode: bool = False,
+    section_decode: bool = False,
 ) -> None:
     host, port = _split_uri(uri)
     if status is None:
@@ -276,6 +286,7 @@ async def serve(
         slow_client_seconds=slow_client_seconds,
         speed=DecodeSpeed(),
         early_decoder=early_decoder,
+        section_decode=section_decode,
     )
     server = AsyncTcpServer(host=host, port=port)
     _LOGGER.info(
@@ -483,24 +494,24 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     early_decode = args.early_decode
+    early_reasons: list[str] = []
     if early_decode:
-        reasons = []
         if not args.vad:
-            reasons.append("--vad is off (enable voice activity detection)")
+            early_reasons.append("--vad is off (enable voice activity detection)")
         if not callable(getattr(transcriber, "cancel", None)):
-            reasons.append(
+            early_reasons.append(
                 f"{args.variant} cannot cancel a running decode "
                 "(use cohere-nano-q4km, -q4ks, -q3km, -q3ks or -q2k)"
             )
         if args.vad_silence_seconds <= 0.4:
-            reasons.append(
+            early_reasons.append(
                 f"--vad-silence-seconds is {args.vad_silence_seconds:g} "
                 "(raise it above 0.4)"
             )
-        if reasons:
+        if early_reasons:
             _LOGGER.warning(
                 "--early-decode has no effect: %s; leaving early decode off",
-                "; ".join(reasons),
+                "; ".join(early_reasons),
             )
             early_decode = False
         else:
@@ -511,6 +522,38 @@ def main(argv: list[str] | None = None) -> int:
                 "early decode: on (starts after %g s of silence, up to %g s sooner)",
                 EARLY_SILENCE_SECONDS,
                 saved,
+            )
+
+    from .early import SECTION_MIN_SECONDS, SECTION_PAUSE_SECONDS, SECTION_SOFT_SECONDS
+
+    section_decode = args.section_decode
+    if section_decode:
+        reasons = []
+        if not early_decode:
+            if args.early_decode:
+                reasons.append(
+                    "early decode has no effect (" + "; ".join(early_reasons) + ")"
+                )
+            else:
+                reasons.append("early decode is off")
+        if args.vad_silence_seconds <= 0.6:
+            reasons.append(
+                f"--vad-silence-seconds is {args.vad_silence_seconds:g} "
+                "(raise it above 0.6)"
+            )
+        if reasons:
+            _LOGGER.warning(
+                "--section-decode has no effect: %s; leaving section decode off",
+                "; ".join(reasons),
+            )
+            section_decode = False
+        else:
+            _LOGGER.info(
+                "section decode: on (keeps sections of at least %g s at pauses "
+                "of at least %g s; from %g s on at any short pause)",
+                SECTION_MIN_SECONDS,
+                SECTION_PAUSE_SECONDS,
+                SECTION_SOFT_SECONDS,
             )
 
     try:
@@ -558,6 +601,7 @@ def main(argv: list[str] | None = None) -> int:
                 slow_client_seconds=args.slow_client_seconds,
                 status=status,
                 early_decode=early_decode,
+                section_decode=section_decode,
             )
         )
     except KeyboardInterrupt:

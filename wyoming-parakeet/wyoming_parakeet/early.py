@@ -32,6 +32,16 @@ COVERAGE_TOLERANCE_SECONDS = 0.1
 #: Audio before the attempt's end that is re-checked for speech.
 TAIL_CHECK_SECONDS = 0.2
 
+#: A paused early attempt is kept as a finished section of a longer command
+#: when the speech since its section start is at least SECTION_MIN_SECONDS and
+#: the real pause was at least SECTION_PAUSE_SECONDS.  From SECTION_SOFT_SECONDS
+#: on, any detected pause will do.  Measured on 100 read dictations with
+#: cohere-nano-q3km: word errors stayed within chance; cutting short sections at
+#: 0.3 s pauses added false full stops.
+SECTION_MIN_SECONDS = 4.0
+SECTION_PAUSE_SECONDS = 0.5
+SECTION_SOFT_SECONDS = 8.0
+
 #: Why an early start was discarded.  The first reason set on an attempt wins.
 REASON_TALKED_ON = "you talked on"
 REASON_TAIL_SPEECH = "sound after the pause may be speech"
@@ -40,6 +50,7 @@ REASON_PREEMPTED = "another command needed the CPU"
 REASON_NO_TIME = "no time to start"
 REASON_FAILED = "early decode failed"
 REASON_NO_PAUSE = "the command ended without a detected pause"
+REASON_SECTION_FAILED = "an earlier section failed"
 
 
 @dataclass
@@ -67,6 +78,11 @@ class EarlyAttempt:
         speech_end_seconds: float | None,
         language: str,
         pause_cutter: PauseCutter | None,
+        base_sample: int = 0,
+        trim_head: bool = True,
+        trim_tail: bool = True,
+        section_start_seconds: float | None = None,
+        paused_ms: int | None = None,
     ) -> None:
         self.owner = owner
         self._decoder = decoder
@@ -74,10 +90,26 @@ class EarlyAttempt:
         self._rate = rate
         self._width = width
         self._channels = channels
+        # Speech positions are absolute stream seconds; ``base_sample`` is the
+        # absolute sample where this attempt's pcm slice starts.
         self._speech_start_seconds = speech_start_seconds
         self._speech_end_seconds = speech_end_seconds
         self._language = language
         self._pause_cutter = pause_cutter
+        self.base_sample = base_sample
+        self._trim_head = trim_head
+        self._trim_tail = trim_tail
+        self.section_start_seconds = (
+            section_start_seconds
+            if section_start_seconds is not None
+            else speech_start_seconds
+        )
+        self.paused_ms = paused_ms
+        #: Absolute end of the pcm snapshot, known before the worker runs.
+        #: Section mode keeps this as the next section's boundary and never
+        #: trims the tail, so contiguous slices cover every sample once.
+        frame = width * channels
+        self.section_end = base_sample + (len(pcm) // frame if frame > 0 else 0)
         #: Sample range of the buffer this attempt decodes (set by the worker).
         self.range: tuple[int, int] | None = None
         self.task: asyncio.Task | None = None
@@ -98,6 +130,10 @@ class EarlyAttempt:
     @property
     def end(self) -> int | None:
         return self.range[1] if self.range is not None else None
+
+    @property
+    def speech_end_seconds(self) -> float | None:
+        return self._speech_end_seconds
 
     def _mark_range_ready(self) -> None:
         if not self._range_ready.done():
@@ -131,12 +167,12 @@ class EarlyAttempt:
         rate, width, channels = self._rate, self._width, self._channels
         samples = pcm_to_float32(self._pcm, width, channels)
         speech_start = (
-            self._speech_start_seconds * rate
+            max(self._speech_start_seconds * rate - self.base_sample, 0.0)
             if self._speech_start_seconds is not None
             else None
         )
         speech_end = (
-            self._speech_end_seconds * rate
+            max(self._speech_end_seconds * rate - self.base_sample, 0.0)
             if self._speech_end_seconds is not None
             else None
         )
@@ -155,8 +191,13 @@ class EarlyAttempt:
                 speech_start,
                 speech_end,
                 self._pause_cutter,
+                trim_head=self._trim_head,
+                trim_tail=self._trim_tail,
             )
-            self.range = (prepared.start, prepared.end)
+            self.range = (
+                self.base_sample + prepared.start,
+                self.base_sample + prepared.end,
+            )
         except Exception as err:  # noqa: BLE001 - never fail the command here
             self.note_reason(REASON_FAILED)
             self._loop.call_soon_threadsafe(self._mark_range_ready)
@@ -200,9 +241,23 @@ def prepare_audio(
     speech_start: float | None,
     speech_end: float | None,
     pause_cutter: PauseCutter | None,
+    *,
+    trim_head: bool = True,
+    trim_tail: bool = True,
 ) -> PreparedAudio:
-    """Apply silence trimming and pause cutting exactly as the normal decode."""
-    start, end = trim_silence(samples, rate, speech_start, speech_end)
+    """Apply silence trimming and pause cutting exactly as the normal decode.
+
+    Section mode turns off the tail trim (so audio up to the slice boundary is
+    decoded here and never lost) and the head trim for slices after the first.
+    """
+    if trim_head or trim_tail:
+        trimmed_start, trimmed_end = trim_silence(
+            samples, rate, speech_start, speech_end
+        )
+        start = trimmed_start if trim_head else 0
+        end = trimmed_end if trim_tail else len(samples)
+    else:
+        start, end = 0, len(samples)
     audio = samples
     if start > 0 or end < len(samples):
         audio = samples[start:end]
@@ -234,10 +289,24 @@ class EarlyDecoder:
             for attempt in self._attempts:
                 if not attempt.cancelled.is_set() and not attempt.committed:
                     return False
+                if attempt.committed and attempt.owner is not owner:
+                    return False
             return True
         holder = self._holder
-        return (
-            holder is not None and holder.owner is owner and holder.cancelled.is_set()
+        if holder is not None and holder.owner is owner and holder.cancelled.is_set():
+            return True
+        # Section decode: queue the next section behind this command's own
+        # kept sections; another connection must not start speculative work.
+        live = [
+            attempt
+            for attempt in self._attempts
+            if attempt.task is None or not attempt.task.done()
+        ]
+        if not live:
+            return False
+        return all(
+            attempt.owner is owner and (attempt.committed or attempt.cancelled.is_set())
+            for attempt in live
         )
 
     def start(
@@ -252,6 +321,11 @@ class EarlyDecoder:
         speech_end_seconds: float | None,
         language: str,
         pause_cutter: PauseCutter | None,
+        base_sample: int = 0,
+        trim_head: bool = True,
+        trim_tail: bool = True,
+        section_start_seconds: float | None = None,
+        paused_ms: int | None = None,
     ) -> EarlyAttempt | None:
         if not self._eligible(owner):
             _LOGGER.debug("early decode not started: decode lock busy")
@@ -267,6 +341,11 @@ class EarlyDecoder:
             speech_end_seconds=speech_end_seconds,
             language=language,
             pause_cutter=pause_cutter,
+            base_sample=base_sample,
+            trim_head=trim_head,
+            trim_tail=trim_tail,
+            section_start_seconds=section_start_seconds,
+            paused_ms=paused_ms,
         )
         self._attempts.add(attempt)
         attempt.task = asyncio.get_running_loop().create_task(self._run(attempt))
@@ -325,6 +404,12 @@ class EarlyDecoder:
         for attempt in list(self._attempts):
             if not attempt.committed:
                 self.cancel(attempt, REASON_PREEMPTED)
+
+    def cancel_owner(self, owner: object, reason: str | None = None) -> None:
+        """Cancel every attempt of this owner, kept sections included."""
+        for attempt in list(self._attempts):
+            if attempt.owner is owner:
+                self.cancel(attempt, reason)
 
     def begin_wait(self) -> None:
         self._real_waiters += 1

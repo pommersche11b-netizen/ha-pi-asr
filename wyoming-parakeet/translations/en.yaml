@@ -63,6 +63,15 @@ configuration:
       cohere-nano-q2k). The result is used only if the command ends at that pause; if
       you keep talking the decode is cancelled, which costs extra CPU time every time
       you pause mid-sentence.
+  section_decode:
+    name: Transcribe long dictation in sections
+    description: >-
+      Only with "Start decoding at a short pause" (early_decode) on. When you pause for
+      at least 0.5 seconds after at least 4 seconds of speech, the text so far is kept as
+      a finished section, so less is left to do when you stop. Short commands do not
+      change. Only pauses shorter than vad_silence_seconds count, because a longer one
+      ends the command: set that to 1 or more, and raise max_seconds for long dictation.
+      A section can put a full stop in the middle of a sentence.
   slow_client:
     name: Slow client compatibility
     description: >-

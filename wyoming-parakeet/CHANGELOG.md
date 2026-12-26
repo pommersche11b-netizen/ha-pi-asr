@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.13.0
+
+- New option `section_decode` (off by default), an extension of `early_decode`: when a pause
+  of at least 0.5 s follows at least 4 s of speech, the early decode is kept as a finished
+  section and only the audio after it is decoded later. Once a section is 8 s long, a pause
+  of about 0.3 s is enough. For longer dictation. Needs
+  `early_decode`, a `vad_silence_seconds` above 0.6 (best with 1 or more) and one of the
+  small Cohere models. A section can set a full stop in the middle of a sentence.
+  On a PC, 100 dictations of two read FLEURS sentences with `cohere-nano-q3km` had word
+  errors German 5.70 % in sections vs 5.34 % whole (5 words more of 1387), English 5.76 %
+  vs 5.81 %. Not yet measured on a real Pi 4.
+- The transcript log line adds the number of kept sections, e.g. `2 sections done while
+  you spoke`; decode time, decoded seconds and speed use the sums over all pieces.
+
 ## 0.12.1
 
 - `early_decode`: a click or bump shortly after a pause no longer throws away the early text.

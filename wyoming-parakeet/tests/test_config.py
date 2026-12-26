@@ -21,9 +21,9 @@ def _toml_version(path: Path) -> str:
 
 def test_version_agrees_across_config_module_and_pyproject() -> None:
     config = yaml.safe_load((_ROOT / "config.yaml").read_text())
-    assert config["version"] == "0.12.1"
-    assert __version__ == "0.12.1"
-    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.12.1"
+    assert config["version"] == "0.13.0"
+    assert __version__ == "0.13.0"
+    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.13.0"
 
 
 def test_config_option_order_schema_ports_and_watchdog() -> None:
@@ -36,6 +36,7 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
         "vad_silence_seconds",
         "vad_threshold",
         "early_decode",
+        "section_decode",
         "slow_client",
         "slow_client_seconds",
         "voice_lock",
@@ -54,6 +55,11 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
     assert config["options"]["word_lists"] is True
     assert config["schema"]["early_decode"] == "bool"
     assert config["options"]["early_decode"] is False
+    assert config["schema"]["section_decode"] == "bool"
+    assert config["options"]["section_decode"] is False
+    assert list(config["options"]).index("section_decode") == (
+        list(config["options"]).index("early_decode") + 1
+    )
     assert config["ports"] == {"10300/tcp": 10300}
     assert config["ports_description"]["10300/tcp"]
     assert config["watchdog"] == "http://[HOST]:[PORT:8099]/health"
@@ -111,6 +117,10 @@ def test_run_script_passes_word_list_flags_and_config_path() -> None:
     assert "--no-early-decode" in run_sh
     assert 'opt early_decode "false"' in run_sh
     assert "early_decode=${EARLY_DECODE}" in run_sh
+    assert "--section-decode" in run_sh
+    assert "--no-section-decode" in run_sh
+    assert 'opt section_decode "false"' in run_sh
+    assert "section_decode=${SECTION_DECODE}" in run_sh
 
 
 def test_no_unpinned_pip_upgrade_and_no_curl_in_dockerfile() -> None:

@@ -17,6 +17,7 @@ on the CPU through sherpa-onnx (and transcribe.cpp for the Cohere GGUF models) a
 | `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. Raise to about 1.0 if commands get cut off in pauses. |
 | `vad_threshold` | float 0.1–0.95 | `0.5` | With `vad` on: how sure Silero must be that someone is speaking. Raise it for a noisy or hissy microphone. Values above about 0.6 can miss soft words and cut commands off. |
 | `early_decode` | bool | `false` | With `vad` on and a `cohere-nano` GGUF model: start decoding at the first 0.3 s pause, saving up to `vad_silence_seconds - 0.3` s per command. See [Early decode](#early-decode). |
+| `section_decode` | bool | `false` | With `early_decode` on: keep pauses of at least 0.5 s after at least 4 s of speech as finished sections and decode only the rest later. See [Section decode](#section-decode). |
 | `slow_client` | bool | `false` | With `vad` on: enable fallback limits only for streams detected as slow. |
 | `slow_client_seconds` | int 1–120 | `3` | Only while a stream is slow: transcribe after this many received audio seconds or this many wall seconds without a chunk. Longer commands may be cut short. |
 | `voice_lock` | bool | `false` | Only transcribe your voice. See [Voice lock](#voice-lock). |
@@ -259,6 +260,36 @@ A command that decodes faster than that saves only its decode time.
 Not yet measured on a real Pi 4. On a PC with a workload imitating a Pi 4 (`cohere-nano-q3km`,
 1.0 s of silence), answers came about 0.6 s sooner on average, with the same text. The gain is a
 little below the `saved` figure in the log because voice detection and the early start share the CPU.
+
+### Section decode
+
+`section_decode` (default `false`) extends `early_decode`. When you pause for at least 0.5 s
+after at least 4 s of speech, the early decode is kept as a finished section of the command
+instead of being thrown away, and only the audio after that pause is decoded later. This
+helps longer dictation: the text before the pause is already done while you keep talking.
+It needs `early_decode` on, a `cohere-nano` GGUF model and `vad_silence_seconds` above
+0.6 s. With `vad_silence_seconds` at 0.6 s or less the log says why it stays off.
+
+- It only helps if you pause between 0.5 s and `vad_silence_seconds`. Once a section is 8 s
+  long, a pause of about 0.3 s is enough. Other short pauses are treated as before by
+  `early_decode`, and the pause that ends the command has to be longer
+  than `vad_silence_seconds`, so a setting of 1 s or more works best.
+- `max_seconds` (default 30) still ends the command.
+- Short commands that never reach a kept pause are unaffected.
+- A section boundary can put a full stop in the middle of a sentence. The model sees each
+  section separately, so a sentence that spans a pause may be split there.
+- Word-list fixes run per section.
+- A second satellite may have to wait for a section; sections are decoded in order.
+- It does not change accuracy much. On a PC, 100 dictations of two read FLEURS sentences
+  with `cohere-nano-q3km` had word errors of 5.70 % in sections vs 5.34 % whole for German
+  (5 words more of 1387), and 5.76 % vs 5.81 % for English.
+- The transcript log shows how many sections were used, for example
+  `2 sections done while you spoke` (or `1 section done while you spoke`). Decode time,
+  decoded seconds and speed are the sums over all pieces.
+
+Not yet measured on a real Pi 4. With decoding slowed to 0.8 s per second of audio on a PC and
+1 s of silence, 14 English dictations of two sentences were answered 6.3 s after the end on
+average instead of 15.7 s with `early_decode` alone.
 
 ## Voice lock
 

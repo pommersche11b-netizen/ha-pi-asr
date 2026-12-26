@@ -65,6 +65,16 @@ configuration:
       verwendet, wenn der Befehl an dieser Pause endet; sprichst du weiter, wird die
       Erkennung abgebrochen. Jede Pause mitten im Satz kostet dadurch zusätzliche
       Rechenzeit.
+  section_decode:
+    name: Längeres Diktat in Abschnitten erkennen
+    description: >-
+      Nur zusammen mit „Bei kurzer Pause mit dem Erkennen beginnen“ (early_decode).
+      Wenn du nach mindestens 4 Sekunden Sprache mindestens 0,5 Sekunden pausierst,
+      wird der bisherige Text als fertiger Abschnitt behalten. Am Ende bleibt dann
+      weniger zu tun. Kurze Befehle ändern sich nicht. Es zählen nur Pausen, die kürzer
+      als vad_silence_seconds sind, denn eine längere beendet den Befehl: Stelle den Wert
+      auf 1 oder mehr und erhöhe max_seconds für lange Diktate. Ein Abschnitt kann einen
+      Punkt mitten im Satz setzen.
   slow_client:
     name: Kompatibilität für langsame Geräte
     description: >-

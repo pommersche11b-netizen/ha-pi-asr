@@ -26,6 +26,7 @@ VAD=$(opt vad "true")
 VAD_SILENCE_SECONDS=$(opt vad_silence_seconds "0.7")
 VAD_THRESHOLD=$(opt vad_threshold "0.5")
 EARLY_DECODE=$(opt early_decode "false")
+SECTION_DECODE=$(opt section_decode "false")
 DEBUG_RECORDINGS=$(opt debug_recordings "0")
 CLEAN_TRANSCRIPT=$(opt clean_transcript "true")
 CLEAN_ARGS=(--clean-transcript)
@@ -50,6 +51,11 @@ if [ "${EARLY_DECODE}" = "true" ]; then
     EARLY_ARGS=(--early-decode)
 fi
 
+SECTION_ARGS=(--no-section-decode)
+if [ "${SECTION_DECODE}" = "true" ]; then
+    SECTION_ARGS=(--section-decode)
+fi
+
 SLOW_ARGS=()
 if [ "${SLOW_CLIENT}" = "true" ]; then
     SLOW_ARGS=(--slow-client --slow-client-seconds "${SLOW_CLIENT_SECONDS}")
@@ -70,7 +76,7 @@ fi
 MODEL_DIR=/data/models
 mkdir -p "${MODEL_DIR}"
 
-echo "wyoming-parakeet: variant=${VARIANT} clean_transcript=${CLEAN_TRANSCRIPT} word_lists=${WORD_LISTS} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} vad=${VAD} vad_silence_seconds=${VAD_SILENCE_SECONDS} vad_threshold=${VAD_THRESHOLD} early_decode=${EARLY_DECODE} slow_client=${SLOW_CLIENT} slow_client_seconds=${SLOW_CLIENT_SECONDS} voice_lock=${VOICE_LOCK} voice_lock_samples=${VOICE_LOCK_SAMPLES} voice_lock_threshold=${VOICE_LOCK_THRESHOLD} voice_lock_reset=${VOICE_LOCK_RESET} debug_recordings=${DEBUG_RECORDINGS} debug_dir=/share/parakeet-debug web_port=8099 log_level=${LOG_LEVEL}"
+echo "wyoming-parakeet: variant=${VARIANT} clean_transcript=${CLEAN_TRANSCRIPT} word_lists=${WORD_LISTS} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} vad=${VAD} vad_silence_seconds=${VAD_SILENCE_SECONDS} vad_threshold=${VAD_THRESHOLD} early_decode=${EARLY_DECODE} section_decode=${SECTION_DECODE} slow_client=${SLOW_CLIENT} slow_client_seconds=${SLOW_CLIENT_SECONDS} voice_lock=${VOICE_LOCK} voice_lock_samples=${VOICE_LOCK_SAMPLES} voice_lock_threshold=${VOICE_LOCK_THRESHOLD} voice_lock_reset=${VOICE_LOCK_RESET} debug_recordings=${DEBUG_RECORDINGS} debug_dir=/share/parakeet-debug web_port=8099 log_level=${LOG_LEVEL}"
 echo "wyoming-parakeet: model_dir=${MODEL_DIR} (arch=$(uname -m))"
 
 exec python3 -m wyoming_parakeet \
@@ -84,6 +90,7 @@ exec python3 -m wyoming_parakeet \
     --words-file /data/words.json \
     "${VAD_ARGS[@]}" \
     "${EARLY_ARGS[@]}" \
+    "${SECTION_ARGS[@]}" \
     "${SLOW_ARGS[@]}" \
     "${LOCK_ARGS[@]}" \
     --debug-recordings "${DEBUG_RECORDINGS}" \
