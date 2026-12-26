@@ -159,6 +159,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--resume-listening",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "when the detected end is decoded, keep listening and continue "
+            "the command if speech resumes before the transcript is sent "
+            "(needs --vad)"
+        ),
+    )
+    parser.add_argument(
         "--clean-transcript",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -329,13 +339,15 @@ async def serve(
     early_decode: bool = False,
     section_decode: bool = False,
     section_settings: SectionSettings | None = None,
+    resume_listening: bool = False,
 ) -> None:
     host, port = _split_uri(uri)
     if status is None:
         status = Status(version=version, variant=variant, vad=_vad_state(vad_pool))
         status.set_phase("ready")
     lock = lock if lock is not None else asyncio.Lock()
-    early_decoder = EarlyDecoder(transcriber, lock) if early_decode else None
+    needs_early = early_decode or resume_listening
+    early_decoder = EarlyDecoder(transcriber, lock) if needs_early else None
     handler_factory = functools.partial(
         ParakeetAsrHandler,
         transcriber=transcriber,
@@ -353,6 +365,8 @@ async def serve(
         early_decoder=early_decoder,
         section_decode=section_decode,
         section_settings=section_settings,
+        resume_listening=resume_listening,
+        early_decode=early_decode,
     )
     server = AsyncTcpServer(host=host, port=port)
     _LOGGER.info(
@@ -654,6 +668,29 @@ def main(argv: list[str] | None = None) -> int:
                     section_settings.soft_seconds,
                 )
 
+    resume_listening = args.resume_listening
+    if resume_listening:
+        resume_reasons = []
+        if not args.vad:
+            resume_reasons.append("--vad is off (enable voice activity detection)")
+        from .models import get_variant
+
+        if get_variant(args.variant).kind == "streaming":
+            resume_reasons.append(
+                f"{args.variant} is a streaming model that decodes while you speak"
+            )
+        if resume_reasons:
+            _LOGGER.warning(
+                "--resume-listening has no effect: %s; leaving resume listening off",
+                "; ".join(resume_reasons),
+            )
+            resume_listening = False
+        else:
+            _LOGGER.info(
+                "resume listening: on (the command goes on if you speak again "
+                "before the text is sent)"
+            )
+
     try:
         warm_up(transcriber)
     except Exception:  # noqa: BLE001 - a failed warm-up is not fatal
@@ -701,6 +738,7 @@ def main(argv: list[str] | None = None) -> int:
                 early_decode=early_decode,
                 section_decode=section_decode,
                 section_settings=section_settings,
+                resume_listening=resume_listening,
             )
         )
     except KeyboardInterrupt:

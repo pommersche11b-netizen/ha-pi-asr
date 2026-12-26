@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.0
+
+- New option `resume_listening` (off by default): when the end of speech is detected, the
+  command stays open while the text is decoded. If speech resumes before the transcript is
+  sent, the command continues instead of ending at the detected pause. Home Assistant keeps
+  the microphone on until the text arrives, so speech in that window used to be lost. No
+  added wait when you do not speak again; `early_decode` and `section_decode` work with it.
+  Needs `vad` and is ignored for streaming models. Not yet measured on a real Pi 4.
+
 ## 0.14.0
 
 - Five new options tune the pauses of `early_decode` and `section_decode`, independent of the main

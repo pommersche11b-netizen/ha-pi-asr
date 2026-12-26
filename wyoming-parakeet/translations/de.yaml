@@ -119,6 +119,18 @@ configuration:
       mehr falsche Punkte. Höher: Auch lange Abschnitte brauchen die volle
       section_pause_seconds. Bei einem Wert bis section_min_seconds genügt immer eine
       kurze Pause.
+  resume_listening:
+    name: Weiter zuhören, während der Text erkannt wird
+    description: >-
+      Mit eingeschalteter Sprachaktivitätserkennung: Erkennt sie das Ende der
+      Sprache, wird weiter zugehört, während der Text erzeugt wird. Sprichst du
+      noch einmal, bevor der Text gesendet wird, läuft der Befehl weiter, statt
+      schon an der ersten Pause beantwortet zu werden. Sprichst du nicht weiter,
+      entsteht keine zusätzliche Wartezeit. Fernseher oder andere Personen können
+      einen Befehl verlängern; max_seconds begrenzt ihn weiterhin. Sprache braucht
+      etwa 0,25 Sekunden, um erkannt zu werden; ein Wort, das direkt vor dem Senden
+      beginnt, geht deshalb noch verloren. Am besten zusammen mit early_decode und
+      section_decode. Nicht für Streaming-Modelle.
   slow_client:
     name: Kompatibilität für langsame Geräte
     description: >-

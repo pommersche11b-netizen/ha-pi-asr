@@ -23,6 +23,7 @@ on the CPU through sherpa-onnx (and transcribe.cpp for the Cohere GGUF models) a
 | `section_min_seconds` | float 1–60 | `4` | With `section_decode` on: shortest speech before a pause keeps a section. Lower means shorter sections and more false full stops. |
 | `section_pause_seconds` | float 0.2–5 | `0.5` | With `section_decode` on: shortest pause that keeps a section. Lower makes the wait shorter but adds false full stops. |
 | `section_soft_seconds` | float 1–300 | `8` | With `section_decode` on: section length from which any early pause keeps a section. Lower finishes sections sooner but with less context. |
+| `resume_listening` | bool | `false` | With `vad` on: keep listening while the detected end is decoded; if you speak again before the text is sent, the command goes on. See [Resume listening](#resume-listening). |
 | `slow_client` | bool | `false` | With `vad` on: enable fallback limits only for streams detected as slow. |
 | `slow_client_seconds` | int 1–120 | `3` | Only while a stream is slow: transcribe after this many received audio seconds or this many wall seconds without a chunk. Longer commands may be cut short. |
 | `voice_lock` | bool | `false` | Only transcribe your voice. See [Voice lock](#voice-lock). |
@@ -322,6 +323,22 @@ Tuning:
 - Raise them: fewer and longer sections, more context, but more is left to decode when you stop.
 - Raise `early_threshold`: pauses are found more easily in noise, but a section may then end inside a
   softly spoken word. No audio is lost, but that word can come out wrong.
+
+### Resume listening
+
+`resume_listening` (default `false`) keeps the command open while the detected end is decoded.
+Home Assistant keeps the microphone on until our transcript arrives. The window is therefore the
+time the decode takes: seconds on a Pi 4 with `cohere-nano`, a fraction of a second for `tdt-int8`.
+If you speak again in that window, the command goes on as if the end had not been detected. If you
+do not, the transcript goes out as soon as the text is ready, with no added wait.
+
+- A television or other people can extend a command; `max_seconds` still caps it.
+- Speech needs about 0.25 s to be recognized, so a word begun just before the text goes out is still lost.
+- It costs slightly more CPU while decoding. It works best with `early_decode` and `section_decode`.
+- With `early_decode` on, a longer `vad_silence_seconds` (for example 1.5) costs little as long as
+  decoding takes longer than the silence. Home Assistant ignores partial transcripts, so sending
+  the first part earlier would end the command.
+- Not yet measured on a real Pi 4.
 
 ## Voice lock
 

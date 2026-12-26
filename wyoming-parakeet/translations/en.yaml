@@ -114,6 +114,17 @@ configuration:
       to 300; default 8). Lower: less waiting, but more false full stops. Higher: long
       sections also need the full section_pause_seconds. At or below
       section_min_seconds, a short pause is always enough.
+  resume_listening:
+    name: Keep listening while the text is decoded
+    description: >-
+      With voice activity detection on: when the end of speech is detected, keep
+      listening while the text is decoded. If you speak again before the text is
+      sent, the command goes on instead of being answered at the first pause. No
+      extra wait when you do not speak again. A television or other people can
+      extend a command; max_seconds still caps it. Speech needs about 0.25 seconds
+      to be recognized, so a word begun just before the text goes out is still
+      lost. Works best with early_decode and section_decode. Not for streaming
+      models.
   slow_client:
     name: Slow client compatibility
     description: >-

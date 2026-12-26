@@ -128,7 +128,7 @@ class Endpointer:
         self._min_command = int(min_command_seconds * VAD_SAMPLE_RATE)
         self.reset()
 
-    def reset(self) -> None:
+    def reset(self, hold: bool = False) -> None:
         self._detector.reset()
         self._pending = np.zeros(0, dtype=np.float32)
         self._samples = 0
@@ -136,6 +136,14 @@ class Endpointer:
         self._started_at: int | None = None
         self._stop_at: int | None = None
         self.stopped_at: int | None = None
+        #: Hold mode (resume listening): keep scoring after ``stopped`` and
+        #: report ``resumed`` when speech comes back.  Off by default and set
+        #: per acquire/reset so a pooled endpointer never leaks it.
+        self.hold = bool(hold)
+
+    def restore_stop(self, stopped_at: int | None) -> None:
+        """Put the last stop back (a held stop answered before a resume)."""
+        self.stopped_at = stopped_at
 
     @property
     def seconds(self) -> float:
@@ -169,9 +177,12 @@ class Endpointer:
     def process(self, samples: np.ndarray) -> list[VadEvent]:
         """Feed samples; return the start/stop transitions they caused.
 
-        After ``stopped`` the stream is over: later calls return nothing.
+        After ``stopped`` the stream is over unless hold mode is on: then it
+        keeps scoring and reports ``resumed`` when speech comes back.
         """
-        if self.stopped_at is not None or samples.size == 0:
+        if samples.size == 0:
+            return []
+        if self.stopped_at is not None and not self.hold:
             return []
         buffer = np.concatenate((self._pending, samples.astype(np.float32)))
         events: list[VadEvent] = []
@@ -185,7 +196,12 @@ class Endpointer:
                 self._detector.pop()
 
             if speaking and not self._speaking:
-                if self._stop_at is not None:
+                if self.stopped_at is not None:
+                    # Speech came back after a held stop.
+                    self.stopped_at = None
+                    self._stop_at = None
+                    events.append(VadEvent("resumed", self._ms(self._samples)))
+                elif self._stop_at is not None:
                     self._stop_at = None  # resumed inside the minimum command time
                 elif self._started_at is None:
                     self._started_at = self._samples
@@ -203,8 +219,10 @@ class Endpointer:
                 if self._samples - speech_start >= self._min_command:
                     self.stopped_at = self._stop_at
                     events.append(VadEvent("stopped", self._ms(self._stop_at)))
-                    self._pending = np.zeros(0, dtype=np.float32)
-                    return events
+                    if not self.hold:
+                        self._pending = np.zeros(0, dtype=np.float32)
+                        return events
+                    self._stop_at = None
         self._pending = buffer[offset:].copy()
         return events
 
@@ -327,17 +345,20 @@ class VadPool:
             )
         )
 
-    def acquire(self, silence_seconds: float | None = None) -> Endpointer:
+    def acquire(
+        self, silence_seconds: float | None = None, *, hold: bool = False
+    ) -> Endpointer:
         silence = round(silence_seconds or self.silence_seconds, 3)
         with self._mutex:
             idle = self._idle.get(silence)
             endpointer = idle.pop() if idle else None
         if endpointer is None:
             endpointer = self._build(silence)
-        endpointer.reset()
+        endpointer.reset(hold=hold)
         return endpointer
 
     def release(self, endpointer: Endpointer) -> None:
+        endpointer.hold = False
         with self._mutex:
             idle = self._idle.setdefault(endpointer.silence_seconds, [])
             if len(idle) < self.MAX_IDLE:

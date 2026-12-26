@@ -107,8 +107,10 @@ class EarlyAttempt:
         trim_tail: bool = True,
         section_start_seconds: float | None = None,
         paused_ms: int | None = None,
+        final: bool = False,
     ) -> None:
         self.owner = owner
+        self.final = final
         self._decoder = decoder
         self._pcm = pcm
         self._rate = rate
@@ -143,6 +145,9 @@ class EarlyAttempt:
         self.started_at: float | None = None
         self.result: EarlyResult | None = None
         self.holds_lock = False
+        #: Handler-side: the stop end (in samples) this attempt was verified
+        #: for, so the commit does not repeat the coverage checks.
+        self.verified_for_end: int | None = None
         self._loop = asyncio.get_running_loop()
         self._range_ready: asyncio.Future[None] = self._loop.create_future()
         self._cancel_handle: asyncio.TimerHandle | None = None
@@ -354,9 +359,8 @@ class EarlyDecoder:
         if not self._eligible(owner):
             _LOGGER.debug("early decode not started: decode lock busy")
             return None
-        attempt = EarlyAttempt(
+        attempt = self._make_attempt(
             owner=owner,
-            decoder=self,
             pcm=pcm,
             rate=rate,
             width=width,
@@ -376,30 +380,132 @@ class EarlyDecoder:
         attempt.task.add_done_callback(lambda task: self._attempt_done(attempt, task))
         return attempt
 
-    async def _run(self, attempt: EarlyAttempt) -> None:
+    def _make_attempt(
+        self,
+        *,
+        owner: object,
+        pcm: bytes,
+        rate: int,
+        width: int,
+        channels: int,
+        speech_start_seconds: float | None,
+        speech_end_seconds: float | None,
+        language: str,
+        pause_cutter: PauseCutter | None,
+        base_sample: int,
+        trim_head: bool,
+        trim_tail: bool,
+        section_start_seconds: float | None,
+        paused_ms: int | None,
+        final: bool = False,
+    ) -> EarlyAttempt:
+        return EarlyAttempt(
+            owner=owner,
+            decoder=self,
+            pcm=pcm,
+            rate=rate,
+            width=width,
+            channels=channels,
+            speech_start_seconds=speech_start_seconds,
+            speech_end_seconds=speech_end_seconds,
+            language=language,
+            pause_cutter=pause_cutter,
+            base_sample=base_sample,
+            trim_head=trim_head,
+            trim_tail=trim_tail,
+            section_start_seconds=section_start_seconds,
+            paused_ms=paused_ms,
+            final=final,
+        )
+
+    def start_final(
+        self,
+        *,
+        owner: object,
+        pcm: bytes,
+        rate: int,
+        width: int,
+        channels: int,
+        speech_start_seconds: float | None,
+        speech_end_seconds: float | None,
+        language: str,
+        pause_cutter: PauseCutter | None,
+        base_sample: int = 0,
+        trim_head: bool = True,
+        trim_tail: bool = True,
+        section_start_seconds: float | None = None,
+        paused_ms: int | None = None,
+    ) -> EarlyAttempt:
+        """Start the decode for a detected end: always runs, never skipped.
+
+        No eligibility test and no attempt limit.  It is committed from the
+        start, preempts uncommitted speculative attempts and counts as a real
+        waiter (blocking new speculative starts) until it holds the lock or
+        ends.  Transcribers without ``cancel()`` are fine: a cancelled one
+        runs out and its result is ignored.
+        """
+        attempt = self._make_attempt(
+            owner=owner,
+            pcm=pcm,
+            rate=rate,
+            width=width,
+            channels=channels,
+            speech_start_seconds=speech_start_seconds,
+            speech_end_seconds=speech_end_seconds,
+            language=language,
+            pause_cutter=pause_cutter,
+            base_sample=base_sample,
+            trim_head=trim_head,
+            trim_tail=trim_tail,
+            section_start_seconds=section_start_seconds,
+            paused_ms=paused_ms,
+            final=True,
+        )
+        attempt.committed = True
+        self._attempts.add(attempt)
+        self.begin_wait()
         try:
-            async with self._lock:
-                if attempt.cancelled.is_set():
-                    return
-                attempt.holds_lock = True
-                self._holder = attempt
-                try:
-                    await asyncio.to_thread(attempt._worker)
-                finally:
-                    attempt.stop_cancel_timer()
-                    attempt.holds_lock = False
-                    if self._holder is attempt:
-                        self._holder = None
-        except asyncio.CancelledError:
+            self.preempt()
+            attempt.task = asyncio.get_running_loop().create_task(self._run(attempt))
+        except BaseException:
+            self._attempts.discard(attempt)
+            self.end_wait()
             raise
-        except Exception as err:  # noqa: BLE001 - a broken attempt is discarded
-            attempt.note_reason(REASON_FAILED)
-            if not attempt.cancelled.is_set() and not _is_aborted(err):
-                _LOGGER.warning(
-                    "early decode failed; decoding normally at the end",
-                    exc_info=err,
-                )
-            attempt.result = None
+        attempt.task.add_done_callback(lambda task: self._attempt_done(attempt, task))
+        return attempt
+
+    async def _run(self, attempt: EarlyAttempt) -> None:
+        counted = attempt.final
+        try:
+            try:
+                async with self._lock:
+                    if counted:
+                        self.end_wait()
+                        counted = False
+                    if attempt.cancelled.is_set():
+                        return
+                    attempt.holds_lock = True
+                    self._holder = attempt
+                    try:
+                        await asyncio.to_thread(attempt._worker)
+                    finally:
+                        attempt.stop_cancel_timer()
+                        attempt.holds_lock = False
+                        if self._holder is attempt:
+                            self._holder = None
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - a broken attempt is discarded
+                attempt.note_reason(REASON_FAILED)
+                if not attempt.cancelled.is_set() and not _is_aborted(err):
+                    _LOGGER.warning(
+                        "early decode failed; decoding normally at the end",
+                        exc_info=err,
+                    )
+                attempt.result = None
+        finally:
+            if counted:
+                self.end_wait()
 
     def _attempt_done(self, attempt: EarlyAttempt, task: asyncio.Task) -> None:
         self._attempts.discard(attempt)
@@ -453,6 +559,8 @@ class EarlyDecoder:
     def _schedule_cancel(self, attempt: EarlyAttempt) -> None:
         if attempt._cancel_handle is not None:
             return
+        if not callable(getattr(self._transcriber, "cancel", None)):
+            return  # nothing to call: the worker runs out and its result is ignored
         attempt._cancel_handle = asyncio.get_running_loop().call_later(
             CANCEL_RETRY_SECONDS, self._retry_cancel, attempt
         )
