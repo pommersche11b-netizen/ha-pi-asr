@@ -18,7 +18,13 @@ from wyoming.client import AsyncTcpClient
 from wyoming.event import Event
 
 from wyoming_parakeet.__main__ import serve
-from wyoming_parakeet.models import load_recognizer, model_display_name, model_path
+from wyoming_parakeet.download import _is_ready
+from wyoming_parakeet.models import (
+    get_variant,
+    load_recognizer,
+    model_display_name,
+    model_path,
+)
 
 MODEL_DIR = Path(
     __import__("os").environ.get("WYOMING_PARAKEET_MODEL_DIR", ".cache/models")
@@ -52,7 +58,30 @@ def _read_wav(path: Path) -> tuple[np.ndarray, int]:
 
 def _model_ready(variant: str) -> bool:
     path = model_path(MODEL_DIR, variant)
-    return (path / "tokens.txt").is_file()
+    return _is_ready(path, get_variant(variant))
+
+
+#: Sibling installs whose ``test_wavs`` the GGUF variants reuse, nearest first.
+_CLIP_DIRS = (
+    "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+    "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8",
+)
+
+
+def _test_wav(variant: str, wav: str) -> Path:
+    """A test clip, falling back to the Parakeet v3 / TDT installs.
+
+    The GGUF file sets ship no ``test_wavs``; their en and de clips live in the
+    installed sherpa-onnx model directories.
+    """
+    own = model_path(MODEL_DIR, variant) / "test_wavs" / wav
+    if own.is_file():
+        return own
+    for name in _CLIP_DIRS:
+        candidate = MODEL_DIR / name / "test_wavs" / wav
+        if candidate.is_file():
+            return candidate
+    return own
 
 
 @pytest.mark.parametrize(
@@ -64,6 +93,10 @@ def _model_ready(variant: str) -> bool:
         ("canary-int8", "de.wav", "de", ("wurst",)),
         ("canary-int8", "en.wav", "en", ("country",)),
         ("nemotron-int8", "0.wav", "en", ("nightfall", "lamps")),
+        ("cohere-nano-q4km", "0.wav", "en", EXPECTED_WORDS),
+        ("cohere-nano-q4km", "de.wav", "de", ("wurst",)),
+        ("cohere-nano-q4ks", "0.wav", "en", EXPECTED_WORDS),
+        ("cohere-nano-q4ks", "de.wav", "de", ("wurst",)),
     ],
 )
 async def test_server_transcribes_test_wav(
@@ -71,6 +104,9 @@ async def test_server_transcribes_test_wav(
 ) -> None:
     if not _model_ready(variant):
         pytest.skip(f"model {variant} not present under {MODEL_DIR}")
+    clip = _test_wav(variant, wav)
+    if not clip.is_file():
+        pytest.skip(f"test clip {wav} not present under {MODEL_DIR}")
 
     path = model_path(MODEL_DIR, variant)
     transcriber = load_recognizer(path, variant, num_threads=2)
@@ -95,7 +131,7 @@ async def test_server_transcribes_test_wav(
             assert language in model["languages"]
 
             # transcribe the bundled test WAV
-            samples, rate = _read_wav(path / "test_wavs" / wav)
+            samples, rate = _read_wav(clip)
             from scripts.smoke_client import transcribe
 
             text = await transcribe(

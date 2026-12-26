@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from wyoming_parakeet.audio import pcm_to_float32
+from wyoming_parakeet.audio import pcm_to_float32, resample
 
 
 def _i16(*values: int) -> bytes:
@@ -105,3 +105,80 @@ def test_input_bytes_are_not_mutated() -> None:
     original = bytes(pcm)
     pcm_to_float32(pcm, 2, 1)
     assert pcm == original
+
+
+# ------------------------------------------------------------------- resampling
+
+
+def _tone(freq: float, rate: int, seconds: float = 0.25) -> np.ndarray:
+    t = np.arange(int(rate * seconds), dtype=np.float64) / rate
+    return (0.5 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def _rms(samples: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(samples.astype(np.float64) ** 2)))
+
+
+@pytest.mark.parametrize("rate", [48000, 44100, 32000])
+def test_resample_keeps_a_voice_band_tone(rate: int) -> None:
+    tone = _tone(1000.0, rate)
+    out = resample(tone, rate)
+    assert out.dtype == np.float32
+    assert out.flags["C_CONTIGUOUS"]
+    body = out[800:-800]  # skip FIR edge transients
+    assert _rms(body) == pytest.approx(_rms(tone), rel=0.05)
+    crossings = int(np.sum(np.diff(np.signbit(body))))
+    assert crossings == pytest.approx(2 * 1000 * len(body) / 16000, rel=0.05)
+
+
+@pytest.mark.parametrize("rate", [48000, 44100])
+@pytest.mark.parametrize("freq", [10000.0, 11000.0])
+def test_resample_removes_a_tone_above_8k(rate: int, freq: float) -> None:
+    tone = _tone(freq, rate)
+    out = resample(tone, rate)
+    body = out[800:-800]
+    assert _rms(body) < 0.01 * _rms(tone)
+
+
+def test_resample_upsampling_keeps_length_and_tone() -> None:
+    tone = _tone(440.0, 8000)
+    out = resample(tone, 8000)
+    assert out.shape == (4000,)
+    body = out[100:-100]
+    assert _rms(body) == pytest.approx(_rms(tone), rel=0.1)
+
+
+@pytest.mark.parametrize(
+    ("rate", "count", "expected"),
+    [
+        (48000, 48000, 16000),
+        (44100, 44100, 16000),
+        (32000, 1000, 500),
+        (8000, 8000, 16000),
+        (16000, 640, 640),
+    ],
+)
+def test_resample_output_length(rate: int, count: int, expected: int) -> None:
+    out = resample(np.zeros(count, dtype=np.float32), rate)
+    assert out.shape == (expected,)
+    assert out.dtype == np.float32
+
+
+def test_resample_passthrough_at_16k_returns_the_same_samples() -> None:
+    samples = np.arange(32, dtype=np.float32) / 32.0
+    out = resample(samples, 16000)
+    assert out.dtype == np.float32 and out.flags["C_CONTIGUOUS"]
+    np.testing.assert_array_equal(out, samples)
+
+
+def test_resample_empty_audio_returns_empty() -> None:
+    out = resample(np.zeros(0, dtype=np.float32), 48000)
+    assert out.shape == (0,) and out.dtype == np.float32
+
+
+def test_resample_rejects_non_positive_rates() -> None:
+    samples = np.zeros(64, dtype=np.float32)
+    with pytest.raises(ValueError, match="sample rate"):
+        resample(samples, 0)
+    with pytest.raises(ValueError, match="sample rate"):
+        resample(samples, 16000, 0)

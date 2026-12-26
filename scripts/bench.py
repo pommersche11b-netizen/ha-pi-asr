@@ -48,10 +48,11 @@ def rss_peak_mb() -> float:
 
 def bench_variant(variant: str, model_dir: Path, runs: int, threads: int) -> dict:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "wyoming-parakeet"))
-    from wyoming_parakeet.models import load_recognizer, model_path
+    from wyoming_parakeet.download import _is_ready
+    from wyoming_parakeet.models import get_variant, load_recognizer, model_path
 
     path = model_path(model_dir, variant)
-    if not (path / "tokens.txt").is_file():
+    if not _is_ready(path, get_variant(variant)):
         return {"variant": variant, "status": "missing", "path": str(path)}
 
     clips = sorted(path.glob("test_wavs/*.wav"))

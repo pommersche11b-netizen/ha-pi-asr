@@ -128,6 +128,27 @@ def test_words_page_tells_non_boosting_models_they_only_get_fixes(
         server.server_close()
 
 
+def test_words_page_counts_gguf_variants_as_spelling_fix_only(
+    tmp_path: Path,
+) -> None:
+    store = WordStore(tmp_path / "words.json")
+    for variant in ("cohere-nano-q4km", "cohere-nano-q4ks"):
+        status = Status(version="0.10.0", variant=variant, vad="off")
+        server, port = _serve(store, status)
+        try:
+            code, _, body = _request(port, "GET", "/words")
+            assert code == 200
+            page = body.decode("utf-8")
+            assert (
+                "this model only gets spelling fixes, choose tdt-int8 or "
+                "parakeet-v3-int8 for full effect"
+            ) in page
+            assert "only get spelling fixes" not in page or "Note:" in page
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 def test_words_page_lists_words_the_model_cannot_spell(tmp_path: Path) -> None:
     store = WordStore(tmp_path / "words.json")
 

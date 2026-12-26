@@ -57,11 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_VARIANT,
         help=(
             "110M English (tdt/ctc), parakeet-v3 (25 langs), canary (en/de/es/fr) "
-            "or cohere-nano (14 langs)"
+            "or cohere-nano (14 langs; int8, or 4-bit GGUF q4km/q4ks)"
         ),
     )
     parser.add_argument(
-        "--num-threads", type=int, default=4, help="sherpa-onnx CPU threads"
+        "--num-threads", type=int, default=4, help="CPU threads for the model"
     )
     parser.add_argument(
         "--max-seconds",
@@ -95,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help=(
-            "cohere-nano-int8 only: leave out fillers such as 'uh' "
+            "cohere-nano models only: leave out fillers such as 'uh' "
             "(--no-clean-transcript keeps them)"
         ),
     )
@@ -152,7 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help=(
             "boost listed words while decoding (tdt/streaming models) and fix "
-            "their spelling in the transcript"
+            "their spelling in the transcript (every model)"
         ),
     )
     parser.add_argument(

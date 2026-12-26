@@ -5,11 +5,13 @@ Variants are sherpa-onnx exports of NVIDIA NeMo models: Parakeet TDT-CTC 110M
 Canary 180M Flash (en/de/es/fr) and Cohere Transcribe 2.0 Nano (14 languages,
 8-bit).  Files are located by glob so fp32 and int8 archives, whose
 internal names differ only by the ``.int8`` infix, need no hardcoded paths.  The
-Cohere variants are plain Hugging Face file sets, pinned to one commit.
+Cohere variants are plain Hugging Face file sets, pinned to one commit; the
+4-bit GGUF variants run through transcribe.cpp instead of sherpa-onnx.
 """
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import tempfile
@@ -20,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 
+from .audio import resample
 from .commands import fix_command
 from .protocols import Transcriber
 from .words import FORBIDDEN_CHARACTERS, Snapshot, WordStore
@@ -53,7 +56,8 @@ class Variant:
     archive: str = ""
     sha256: str = ""
     size_bytes: int
-    kind: str  # "transducer", "ctc", "canary", "cohere" or "streaming"
+    # "transducer", "ctc", "canary", "cohere", "cohere-gguf" or "streaming"
+    kind: str
     files: tuple[ModelFile, ...] = ()
     files_url: str = ""  # base URL of ``files``; pin it to an immutable revision
     directory: str = ""  # install directory name for ``files``
@@ -248,6 +252,63 @@ VARIANTS: dict[str, Variant] = {
         license="Apache-2.0",
         license_url=f"{_COHERE_LICENSE_BASE}/LICENSE",
         notice_url=f"{_COHERE_LICENSE_BASE}/NOTICE.md",
+    ),
+    "cohere-nano-q4km": Variant(
+        key="cohere-nano-q4km",
+        size_bytes=334_728_224,
+        kind="cohere-gguf",
+        directory="cohere-transcribe-2.0-nano-q4km",
+        files_url=(
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf"
+            "/resolve/e964315c3683c5c767418452ccce0819f455ac11"
+        ),
+        files=(
+            ModelFile(
+                "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+                "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+                334_728_224,
+            ),
+        ),
+        model_name="cohere-transcribe-2.0-nano",
+        model_url="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        model_version="2.0-q4km",
+        display_name="cohere-transcribe-2.0-nano-q4km",
+        languages=_COHERE_LANGUAGES,
+        vendor="Cohere Labs",
+        license="Apache-2.0",
+        license_url=(
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf"
+            "/blob/e964315c3683c5c767418452ccce0819f455ac11/README.md"
+        ),
+    ),
+    "cohere-nano-q4ks": Variant(
+        key="cohere-nano-q4ks",
+        size_bytes=306_941_152,
+        kind="cohere-gguf",
+        directory="cohere-transcribe-2.0-nano-q4ks",
+        files_url=(
+            "https://huggingface.co/stridell/"
+            "cohere-transcribe-2.0-nano-calibrated-GGUF"
+            "/resolve/d2566ed5d4be81ac640858cef226563ffde21699"
+        ),
+        files=(
+            ModelFile(
+                "cohere-transcribe-2.0-nano-CQ-Q4_K_S.gguf",
+                "313e318518b87aedc84b333bf2ef326ca36b6e8e4a86faf4ca325070dcaf2ad7",
+                306_941_152,
+            ),
+        ),
+        model_name="cohere-transcribe-2.0-nano",
+        model_url="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        model_version="2.0-q4ks",
+        display_name="cohere-transcribe-2.0-nano-q4ks",
+        languages=_COHERE_LANGUAGES,
+        vendor="Cohere Labs",
+        license="Apache-2.0",
+        license_url=(
+            "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated"
+            "-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md"
+        ),
     ),
 }
 
@@ -602,6 +663,120 @@ class CohereTranscriber(ParakeetTranscriber):
         return _apply_fixes(text, snapshot, wanted, self._variant)
 
 
+def _native_log(level: int, message: str) -> None:
+    """Route transcribe.cpp's native log into this module's logger.
+
+    1=info, 2=warn, 3=error, 4=debug.  Installed on the library, so it may run
+    on a ggml worker thread; logging is thread-safe.
+    """
+    text = (message or "").strip()
+    if not text:
+        return
+    if level in (2, 3):
+        _LOGGER.warning("transcribe.cpp: %s", text)
+    else:
+        _LOGGER.debug("transcribe.cpp: %s", text)
+
+
+def _import_transcribe_cpp(variant: str):
+    """Import ``transcribe_cpp`` on first use, with the CPU backend only.
+
+    While importing, the library prints one line to stderr that names the CPU
+    build it picked; it is left alone, because it helps on an unusual CPU.
+
+    Raises:
+        RuntimeError: If the library cannot be imported.
+    """
+    # Never load the Vulkan backend module (it is large and unused on ARM).
+    os.environ.setdefault("TRANSCRIBE_BACKENDS", "cpu")
+    try:
+        transcribe_cpp = importlib.import_module("transcribe_cpp")
+    except Exception as err:  # noqa: BLE001 - any failure means no engine at all
+        raise RuntimeError(
+            f"variant {variant} needs the transcribe-cpp library, which could "
+            f"not be loaded: {err}"
+        ) from err
+    try:
+        transcribe_cpp.set_log_callback(_native_log)
+    except Exception:  # noqa: BLE001 - a logging hook is not worth failing on
+        _LOGGER.debug("transcribe.cpp log callback could not be installed")
+    return transcribe_cpp
+
+
+class GgufTranscriber:
+    """Cohere Transcribe 2.0 Nano through transcribe.cpp (GGUF weights).
+
+    One model and one session are loaded at startup and reused; callers
+    serialise decodes.  The library accepts only 16 kHz mono float32 PCM and
+    splits long audio internally.
+    """
+
+    #: Shortest audio the library accepts (20 ms at 16 kHz).
+    MIN_SAMPLES = 320
+
+    def __init__(
+        self,
+        session,
+        variant: str,
+        words: WordStore | None = None,
+        clean_transcript: bool = True,
+        *,
+        model=None,
+        truncated=None,
+    ) -> None:
+        self._session = session
+        # Keep the model alive: the session borrows its memory.
+        self._model = model
+        self._variant = variant
+        self._words = words
+        self._clean = clean_transcript
+        self._truncated = truncated
+
+    @property
+    def variant(self) -> str:
+        return self._variant
+
+    @property
+    def word_state(self) -> str:
+        return word_list_state(self._words)
+
+    def transcribe(
+        self, samples: np.ndarray, rate: int, language: str | None = None
+    ) -> str:
+        if rate <= 0:
+            raise ValueError(f"sample rate must be positive, got {rate}")
+        if samples.size == 0 or samples.size * 50 < rate:
+            return ""  # empty or shorter than 20 ms
+
+        snapshot = _snapshot_of(self._words)
+        wanted = resolve_language(self._variant, language)
+        pcm = np.ascontiguousarray(samples, dtype=np.float32)
+        if rate != 16000:
+            pcm = resample(pcm, rate, 16000)
+        if pcm.size < self.MIN_SAMPLES:
+            return ""
+
+        style = "clean" if self._clean else "verbatim"
+        try:
+            result = self._session.run(
+                pcm,
+                language=wanted,
+                timestamps="none",
+                transcript_style=style,
+            )
+            text = (result.text or "").strip()
+        except Exception as err:  # noqa: BLE001 - re-raised unless truncated
+            if self._truncated is None or not isinstance(err, self._truncated):
+                raise
+            _LOGGER.warning(
+                "%s: transcript truncated; using the partial transcript",
+                self._variant,
+            )
+            partial = getattr(err, "partial_result", None)
+            text = ((getattr(partial, "text", "") or "").strip()) if partial else ""
+        return _apply_fixes(text, snapshot, wanted, self._variant)
+
+
 class StreamingSession:
     """One utterance fed to an online recognizer as the audio arrives."""
 
@@ -673,6 +848,55 @@ class StreamingTranscriber:
         return session.finish()
 
 
+def _gguf_file(directory: Path, spec: Variant) -> Path:
+    """The GGUF weights of a file-set variant, preferring the declared name."""
+    for item in spec.files:
+        if item.name.endswith(".gguf"):
+            candidate = directory / item.name
+            if candidate.is_file():
+                return candidate
+    candidates = sorted(directory.glob("*.gguf"))
+    if not candidates:
+        raise FileNotFoundError(f"no .gguf model in {directory}")
+    return candidates[0]
+
+
+def _load_gguf_recognizer(
+    directory: Path,
+    variant: str,
+    num_threads: int,
+    clean_transcript: bool,
+    words: WordStore | None,
+) -> GgufTranscriber:
+    """Load a ``cohere-gguf`` variant through transcribe.cpp."""
+    spec = get_variant(variant)
+    if words is not None:
+        words.set_booster(None)
+    model_file = _gguf_file(directory, spec)
+    transcribe_cpp = _import_transcribe_cpp(variant)
+    try:
+        model = transcribe_cpp.Model(str(model_file), backend="cpu")
+        session = model.session(n_threads=num_threads)
+    except Exception as err:  # noqa: BLE001 - one clear failure for the caller
+        raise RuntimeError(
+            f"cannot load variant {variant} from {model_file}: {err}"
+        ) from err
+    _LOGGER.info(
+        "loaded %s transcriber from %s (%d threads)",
+        variant,
+        model_file,
+        num_threads,
+    )
+    return GgufTranscriber(
+        session,
+        variant,
+        words,
+        clean_transcript,
+        model=model,
+        truncated=transcribe_cpp.errors.OutputTruncated,
+    )
+
+
 def load_recognizer(
     path: Path,
     variant: str,
@@ -689,6 +913,10 @@ def load_recognizer(
     """
     spec = get_variant(variant)
     directory = Path(path)
+    if spec.kind == "cohere-gguf":
+        return _load_gguf_recognizer(
+            directory, variant, num_threads, clean_transcript, words
+        )
     tokens = directory / "tokens.txt"
     if not tokens.is_file():
         raise FileNotFoundError(f"missing tokens file: {tokens}")

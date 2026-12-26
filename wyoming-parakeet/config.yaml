@@ -1,7 +1,7 @@
 name: "Wyoming Parakeet ASR"
 slug: wyoming_parakeet
 description: "Parakeet / Canary / Cohere speech-to-text (English or multilingual) via the Wyoming protocol."
-version: "0.9.1"
+version: "0.10.0"
 arch:
   - aarch64
   - amd64
@@ -49,7 +49,7 @@ options:
   log_level: "INFO"
 
 schema:
-  variant: list(tdt-int8|ctc-int8|tdt-fp32|ctc-fp32|parakeet-v3-int8|canary-int8|nemotron-int8|cohere-nano-int8)
+  variant: list(tdt-int8|ctc-int8|tdt-fp32|ctc-fp32|parakeet-v3-int8|canary-int8|nemotron-int8|cohere-nano-int8|cohere-nano-q4km|cohere-nano-q4ks)
   num_threads: int(1,16)
   max_seconds: int(5,300)
   vad: bool

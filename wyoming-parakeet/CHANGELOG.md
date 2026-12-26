@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.0
+
+- Two new variants, `cohere-nano-q4km` and `cohere-nano-q4ks`: Cohere Transcribe 2.0 Nano
+  as 4-bit GGUF files, run by transcribe.cpp instead of sherpa-onnx. Same 14 languages,
+  `clean_transcript` and spelling fixes as `cohere-nano-int8`, less memory (on a PC with a
+  4-second command: 360 and 340 MB instead of about 610 MB). Accuracy on 140 FLEURS
+  clips (en/de) is within noise of int8. On a PC they decode about as fast as int8; in
+  Pi 4 emulation they took about twice as long (not yet timed on a real Pi 4).
+  `cohere-nano-q4ks` is a community conversion calibrated on English only.
+- New dependency `transcribe-cpp==0.6.0` (MIT), loaded only when a GGUF variant is used.
+  Other models never touch it. The Docker image drops the bundled Vulkan module (never used).
+- Resampling for models that only accept 16 kHz (windowed-sinc low-pass before
+  downsampling) in `audio.py`.
+- The "Words" page's spelling-fixes-only note now covers the GGUF variants; word lists
+  never boost them, as for `cohere-nano-int8`.
+
 ## 0.9.1
 
 - Each `transcript` log line now shows the decode time per second of audio, the average since the

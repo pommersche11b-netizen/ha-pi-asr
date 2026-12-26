@@ -244,6 +244,8 @@ def test_variant_table_matches_spec() -> None:
         "canary-int8",
         "nemotron-int8",
         "cohere-nano-int8",
+        "cohere-nano-q4km",
+        "cohere-nano-q4ks",
     }
     assert models.VARIANTS["nemotron-int8"].kind == "streaming"
     assert models.VARIANTS["nemotron-int8"].sha256.startswith("78e2b79f")
@@ -611,3 +613,391 @@ def test_clean_transcript_flag_parses() -> None:
     assert parse().clean_transcript is True
     assert parse("--no-clean-transcript").clean_transcript is False
     assert parse("--clean-transcript").clean_transcript is True
+
+
+# ------------------------------------------------------------------ GGUF models
+
+
+def test_cohere_gguf_variants_are_pinned_and_complete() -> None:
+    expected = {
+        "cohere-nano-q4km": (
+            "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+            334_728_224,
+            "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf"
+            "/resolve/e964315c3683c5c767418452ccce0819f455ac11",
+        ),
+        "cohere-nano-q4ks": (
+            "cohere-transcribe-2.0-nano-CQ-Q4_K_S.gguf",
+            306_941_152,
+            "313e318518b87aedc84b333bf2ef326ca36b6e8e4a86faf4ca325070dcaf2ad7",
+            "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF"
+            "/resolve/d2566ed5d4be81ac640858cef226563ffde21699",
+        ),
+    }
+    int8 = models.VARIANTS["cohere-nano-int8"]
+    for key, (filename, size, sha256, files_url) in expected.items():
+        spec = models.VARIANTS[key]
+        assert spec.kind == "cohere-gguf"
+        assert spec.directory == f"cohere-transcribe-2.0-nano-{key.rsplit('-', 1)[1]}"
+        assert spec.files_url == files_url
+        assert spec.files_url.rsplit("/", 1)[1] != "main"
+        assert len(spec.files) == 1
+        item = spec.files[0]
+        assert item.name == filename
+        assert item.size_bytes == size
+        assert item.sha256 == sha256
+        assert spec.size_bytes == size
+        assert spec.languages == int8.languages
+        assert len(spec.languages) == 14
+        assert spec.model_name == "cohere-transcribe-2.0-nano"
+        assert spec.vendor == "Cohere Labs"
+        assert spec.model_version == f"2.0-{key.rsplit('-', 1)[1]}"
+        assert spec.display_name == spec.directory
+        assert spec.license == "Apache-2.0"
+        pinned = spec.files_url.split("/resolve/")[1]
+        assert spec.license_url.startswith(spec.files_url.split("/resolve/")[0])
+        assert spec.license_url.split("/blob/")[1].startswith(pinned + "/")
+        assert spec.notice_url == ""
+
+
+def _gguf_variant(
+    monkeypatch: pytest.MonkeyPatch,
+    payloads: dict[str, bytes],
+    *,
+    key: str = "cohere-nano-q4km",
+) -> models.Variant:
+    files = tuple(
+        models.ModelFile(name, hashlib.sha256(data).hexdigest(), len(data))
+        for name, data in payloads.items()
+    )
+    spec = models.Variant(
+        key=key,
+        size_bytes=sum(f.size_bytes for f in files),
+        kind="cohere-gguf",
+        directory="fake-gguf",
+        files_url="https://example.invalid/repo/resolve/abc",
+        files=files,
+        languages=models._COHERE_LANGUAGES,
+    )
+    monkeypatch.setitem(models.VARIANTS, key, spec)
+    return spec
+
+
+def test_gguf_file_set_is_ready_without_tokens_txt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _gguf_variant(monkeypatch, {"model.gguf": b"GGUF" * 4})
+    target = tmp_path / spec.directory
+    target.mkdir()
+    assert not download._is_ready(target, spec)
+
+    (target / "model.gguf").write_bytes(b"GGUF")  # wrong size
+    assert not download._is_ready(target, spec)
+
+    (target / "model.gguf").write_bytes(b"GGUF" * 4)
+    assert not (target / "tokens.txt").exists()
+    assert download._is_ready(target, spec)
+
+
+def test_archive_variant_still_needs_tokens_txt(tmp_path: Path) -> None:
+    target = tmp_path / "archive"
+    target.mkdir()
+    (target / "encoder.int8.onnx").write_bytes(b"\x00" * 8)
+    assert not download._is_ready(target, models.VARIANTS["tdt-int8"])
+    (target / "tokens.txt").write_text("a 0\n")
+    assert download._is_ready(target, models.VARIANTS["tdt-int8"])
+
+
+def test_gguf_file_set_downloads_and_stays_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    payloads = {"model.gguf": b"GGUF" * 4}
+    _gguf_variant(monkeypatch, payloads)
+    requested = _serve_files(monkeypatch, payloads)
+
+    target = ensure_model(model_dir, "cohere-nano-q4km")
+    assert target == model_dir / "fake-gguf"
+    assert (target / "model.gguf").read_bytes() == b"GGUF" * 4
+    assert not (target / "tokens.txt").exists()
+    assert requested == ["https://example.invalid/repo/resolve/abc/model.gguf"]
+
+    requested = _serve_files(monkeypatch, payloads)
+    ensure_model(model_dir, "cohere-nano-q4km")
+    assert requested == []
+
+
+def _fake_transcribe_cpp(monkeypatch: pytest.MonkeyPatch, calls: list[dict]):
+    """Install a stand-in ``transcribe_cpp`` module; record model and run calls."""
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    fake = ModuleType("transcribe_cpp")
+    errors = ModuleType("transcribe_cpp.errors")
+
+    class OutputTruncated(Exception):
+        def __init__(self, partial_result=None) -> None:
+            super().__init__("output truncated")
+            self.partial_result = partial_result
+
+    class Session:
+        def __init__(self, model, n_threads: int) -> None:
+            self.model = model
+            self.n_threads = n_threads
+            calls.append({"n_threads": n_threads})
+
+        def run(self, pcm, **kwargs):
+            calls.append({"pcm": pcm, "kwargs": kwargs})
+            outcome = fake.next_result
+            fake.next_result = None
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return SimpleNamespace(text="hello" if outcome is None else outcome)
+
+    class Model:
+        def __init__(self, path: str, backend: str = "auto") -> None:
+            calls.append({"model_path": path, "backend": backend})
+
+        def session(self, n_threads: int = 4) -> Session:
+            return Session(self, n_threads)
+
+    errors.OutputTruncated = OutputTruncated
+    fake.errors = errors
+    fake.Model = Model
+    fake.next_result = None
+    fake.callback = None
+    fake.set_log_callback = lambda handler: setattr(fake, "callback", handler)
+    monkeypatch.setitem(sys.modules, "transcribe_cpp", fake)
+    monkeypatch.setitem(sys.modules, "transcribe_cpp.errors", errors)
+    return fake
+
+
+def _load_gguf(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    key: str = "cohere-nano-q4km",
+    words=None,
+    clean_transcript: bool = True,
+):
+    import os
+
+    monkeypatch.delenv("TRANSCRIBE_BACKENDS", raising=False)
+    spec = _gguf_variant(monkeypatch, {"cohere.gguf": b"GGUF"}, key=key)
+    directory = tmp_path / spec.directory
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "cohere.gguf").write_bytes(b"GGUF")
+    calls: list[dict] = []
+    fake = _fake_transcribe_cpp(monkeypatch, calls)
+    transcriber = models.load_recognizer(
+        directory, key, 2, clean_transcript=clean_transcript, words=words
+    )
+    assert os.environ["TRANSCRIBE_BACKENDS"] == "cpu"
+    return transcriber, fake, calls
+
+
+def test_gguf_loads_one_cpu_session_and_registers_log_callback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    transcriber, fake, calls = _load_gguf(monkeypatch, tmp_path)
+
+    assert isinstance(transcriber, models.GgufTranscriber)
+    assert transcriber.variant == "cohere-nano-q4km"
+    assert calls[0]["backend"] == "cpu"
+    assert calls[0]["model_path"].endswith("cohere.gguf")
+    assert calls[1] == {"n_threads": 2}
+    assert fake.callback is models._native_log
+
+    # The same session (no new model or session) serves every decode.
+    import numpy as np
+
+    transcriber.transcribe(np.ones(800, dtype=np.float32), 16000, "de")
+    transcriber.transcribe(np.ones(800, dtype=np.float32), 16000, "de")
+    assert sum("model_path" in call for call in calls) == 1
+    assert sum("n_threads" in call for call in calls) == 1
+
+
+def test_gguf_maps_language_and_transcript_style(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import numpy as np
+
+    transcriber, fake, calls = _load_gguf(monkeypatch, tmp_path)
+    audio = np.ones(800, dtype=np.float32)
+
+    assert transcriber.transcribe(audio, 16000, "de-DE") == "hello"
+    transcriber.transcribe(audio, 16000, "ru")  # unsupported -> en
+    transcriber.transcribe(audio, 16000, None)
+    runs = [call["kwargs"] for call in calls if "kwargs" in call]
+    assert [(r["language"], r["transcript_style"], r["timestamps"]) for r in runs] == [
+        ("de", "clean", "none"),
+        ("en", "clean", "none"),
+        ("en", "clean", "none"),
+    ]
+
+    verbatim, _, verbatim_calls = _load_gguf(
+        monkeypatch, tmp_path / "verbatim", clean_transcript=False
+    )
+    verbatim.transcribe(audio, 16000, "en")
+    assert verbatim_calls[-1]["kwargs"]["transcript_style"] == "verbatim"
+
+    assert transcriber.transcribe(audio, 16000, "en") == "hello"  # still clean
+    assert calls[-1]["kwargs"]["transcript_style"] == "clean"
+
+
+def test_gguf_truncated_output_uses_partial_text(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    transcriber, fake, calls = _load_gguf(monkeypatch, tmp_path)
+    audio = np.ones(800, dtype=np.float32)
+
+    fake.next_result = fake.errors.OutputTruncated(SimpleNamespace(text=" bis hier "))
+    with caplog.at_level("WARNING"):
+        assert transcriber.transcribe(audio, 16000, "de") == "bis hier"
+    assert "truncated" in caplog.text
+
+    fake.next_result = fake.errors.OutputTruncated(None)
+    assert transcriber.transcribe(audio, 16000, "de") == ""
+
+    # Other errors are not swallowed.
+    fake.next_result = RuntimeError("boom")
+    with pytest.raises(RuntimeError, match="boom"):
+        transcriber.transcribe(audio, 16000, "de")
+
+
+@pytest.mark.parametrize("count", [0, 100, 319])
+def test_gguf_short_audio_returns_empty_without_decoding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, count: int
+) -> None:
+    import numpy as np
+
+    transcriber, fake, calls = _load_gguf(monkeypatch, tmp_path)
+    assert transcriber.transcribe(np.ones(count, dtype=np.float32), 16000, "en") == ""
+    assert not [call for call in calls if "pcm" in call]
+
+
+def test_gguf_bad_rate_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import numpy as np
+
+    transcriber, fake, calls = _load_gguf(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match="sample rate"):
+        transcriber.transcribe(np.ones(800, dtype=np.float32), 0, "en")
+    with pytest.raises(ValueError, match="sample rate"):
+        transcriber.transcribe(np.ones(0, dtype=np.float32), -1, "en")
+    assert not [call for call in calls if "pcm" in call]
+
+
+def test_gguf_resamples_to_16k_before_decoding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import numpy as np
+
+    transcriber, fake, calls = _load_gguf(monkeypatch, tmp_path)
+    assert (
+        transcriber.transcribe(np.ones(4800, dtype=np.float32), 48000, "en") == "hello"
+    )
+    pcm = calls[-1]["pcm"]
+    assert pcm.dtype == np.float32 and pcm.flags["C_CONTIGUOUS"]
+    assert pcm.shape == (1600,)
+
+    # 16 kHz audio is passed through untouched.
+    assert (
+        transcriber.transcribe(np.ones(800, dtype=np.float32), 16000, "en") == "hello"
+    )
+    assert calls[-1]["pcm"].shape == (800,)
+
+    # Just under 20 ms at 48 kHz rounds to 320 samples or fewer: no decode.
+    before = len(calls)
+    assert transcriber.transcribe(np.ones(959, dtype=np.float32), 48000, "en") == ""
+    assert len(calls) == before
+
+
+def test_gguf_uses_spelling_fixes_but_no_booster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import numpy as np
+
+    from wyoming_parakeet.words import WordStore
+
+    store = WordStore(tmp_path / "words.json")
+    store.save(
+        presets=(),
+        strength="normal",
+        words="Tea = tee\nPhilips Hue = phillips hue",
+    )
+    store.set_booster(object())
+    transcriber, fake, calls = _load_gguf(monkeypatch, tmp_path, words=store)
+
+    assert store.booster is None
+    assert transcriber.word_state
+    fake.next_result = "phillips hue"
+    assert (
+        transcriber.transcribe(np.ones(800, dtype=np.float32), 16000, "en")
+        == "Philips Hue"
+    )
+
+
+def test_gguf_routes_native_log_levels(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    transcriber, fake, calls = _load_gguf(monkeypatch, tmp_path)
+    callback = fake.callback
+    with caplog.at_level(logging.DEBUG, logger="wyoming_parakeet.models"):
+        callback(1, "info line")
+        callback(2, "warn line")
+        callback(3, "error line")
+        callback(4, "debug line")
+        callback(4, "")
+    records = [(r.levelname, r.getMessage()) for r in caplog.records]
+    assert ("DEBUG", "transcribe.cpp: info line") in records
+    assert ("WARNING", "transcribe.cpp: warn line") in records
+    assert ("WARNING", "transcribe.cpp: error line") in records
+    assert ("DEBUG", "transcribe.cpp: debug line") in records
+    assert len(records) == 4
+
+
+def test_gguf_missing_library_names_the_variant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sys
+
+    spec = _gguf_variant(monkeypatch, {"cohere.gguf": b"GGUF"})
+    directory = tmp_path / spec.directory
+    directory.mkdir()
+    (directory / "cohere.gguf").write_bytes(b"GGUF")
+    monkeypatch.setitem(sys.modules, "transcribe_cpp", None)
+
+    with pytest.raises(RuntimeError, match="cohere-nano-q4km.*transcribe-cpp"):
+        models.load_recognizer(directory, "cohere-nano-q4km", 2)
+
+
+def test_other_models_never_import_transcribe_cpp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    class _Rec:
+        @staticmethod
+        def from_cohere_transcribe(**kwargs):
+            return _FakeCohereRecognizer()
+
+    monkeypatch.setitem(sys.modules, "transcribe_cpp", None)
+    monkeypatch.setattr(models.sherpa_onnx, "OfflineRecognizer", _Rec)
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+
+    transcriber = models.load_recognizer(Path("/nonexistent"), "cohere-nano-int8", 2)
+    assert isinstance(transcriber, models.CohereTranscriber)
+    assert not hasattr(transcriber, "_model")
+    assert sys.modules["transcribe_cpp"] is None

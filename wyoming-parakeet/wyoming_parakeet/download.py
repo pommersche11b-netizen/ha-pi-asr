@@ -44,15 +44,20 @@ def sha256_of(path: Path) -> str:
 
 
 def _is_ready(target: Path, spec: Variant | None = None) -> bool:
-    """Ready: tokens.txt and the model weights are actually present."""
-    if not (target / "tokens.txt").is_file():
-        return False
+    """Ready: every declared file at its size, or for archives tokens plus weights.
+
+    File-set variants (Cohere int8 and the GGUF models) are checked file by
+    file, so a GGUF install needs no ``tokens.txt``.  Archive variants keep the
+    original rule: ``tokens.txt`` and a non-empty ``.onnx`` file.
+    """
     if spec is not None and spec.files:
         for item in spec.files:
             path = target / item.name
             if not path.is_file() or path.stat().st_size != item.size_bytes:
                 return False
         return True
+    if not (target / "tokens.txt").is_file():
+        return False
     for weight in target.glob("*.onnx"):
         try:
             if weight.stat().st_size > 0:
