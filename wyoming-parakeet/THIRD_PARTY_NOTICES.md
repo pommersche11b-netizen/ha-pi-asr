@@ -60,20 +60,25 @@ Licence of this add-on's own code: MIT, see [`LICENSE`](https://github.com/pomme
   ("governed by an Apache 2.0 license"); the repository publishes no NOTICE file.
 - Licence text: [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt)
 
-### Cohere Transcribe 2.0 Nano, 4-bit GGUF (Apache-2.0)
+### Cohere Transcribe 2.0 Nano, GGUF (4, 3 and 2 bit, Apache-2.0)
 
 | `variant` | Files downloaded | Converted by |
 |---|---|---|
 | `cohere-nano-q4km` | [handy-computer/cohere-transcribe-2.0-nano-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/tree/e964315c3683c5c767418452ccce0819f455ac11) (pinned commit `e964315`) | the transcribe.cpp authors |
 | `cohere-nano-q4ks` | [stridell/cohere-transcribe-2.0-nano-calibrated-GGUF](https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/tree/d2566ed5d4be81ac640858cef226563ffde21699) (pinned commit `d2566ed`) | a community conversion, calibrated on English only |
+| `cohere-nano-q3km` | [stridell/cohere-transcribe-2.0-nano-calibrated-GGUF](https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/tree/d2566ed5d4be81ac640858cef226563ffde21699) (pinned commit `d2566ed`) | a community conversion, calibrated on English only |
+| `cohere-nano-q3ks` | [stridell/cohere-transcribe-2.0-nano-calibrated-GGUF](https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/tree/d2566ed5d4be81ac640858cef226563ffde21699) (pinned commit `d2566ed`) | a community conversion, calibrated on English only |
+| `cohere-nano-q2k` | [stridell/cohere-transcribe-2.0-nano-calibrated-GGUF](https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/tree/d2566ed5d4be81ac640858cef226563ffde21699) (pinned commit `d2566ed`) | a community conversion, calibrated on English only |
 
 - Original model: © Cohere / Cohere Labs, Apache-2.0, same model card as above.
 - Licence of the conversions (Apache-2.0): the README of each repository states the
   licence and links the original: [handy-computer README](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/blob/e964315c3683c5c767418452ccce0819f455ac11/README.md)
   and [stridell README](https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md).
   Neither repository publishes a separate NOTICE file.
-- Changes: the weights were converted to GGUF and quantised to 4 bit; `cohere-nano-q4ks`
-  additionally used calibration data. This add-on does not modify them further.
+- Changes: the weights were converted to GGUF and quantised to 4, 3 or 2 bit. `cohere-nano-q4km`
+  is the transcribe.cpp authors' conversion; the four calibrated `stridell` files (`q4ks`,
+  `q3km`, `q3ks`, `q2k`) additionally used calibration data and were calibrated on English
+  only. This add-on does not modify them further.
 - Licence text: [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt)
 
 ## Models for optional features
@@ -88,7 +93,7 @@ Licence of this add-on's own code: MIT, see [`LICENSE`](https://github.com/pomme
 | Package | Licence |
 |---|---|
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4 | Apache-2.0: [`LICENSE`](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/LICENSE); no NOTICE file |
-| [transcribe-cpp](https://pypi.org/project/transcribe-cpp/0.6.0/) 0.6.0 (with `transcribe-cpp-native`) | MIT: [`LICENSE`](https://github.com/handy-computer/transcribe.cpp/blob/main/LICENSE) (© 2026 The transcribe.cpp authors); the wheel bundles [`ggml`](https://github.com/ggml-org/ggml) (MIT, © 2023–2026 The ggml authors), [`miniz`](https://github.com/richgel999/miniz) (MIT, © 2013-2014 RAD Game Tools and Valve Software, © 2010-2014 Rich Geldreich) and [`Silero VAD`](https://github.com/snakers4/silero-vad) (MIT, © Silero Team), each with its licence file in the `dist-info` directory |
+| [transcribe-cpp](https://pypi.org/project/transcribe-cpp/0.6.0/) 0.6.0 (with `transcribe-cpp-native`) | MIT: [`LICENSE`](https://github.com/handy-computer/transcribe.cpp/blob/main/LICENSE) (© 2026 The transcribe.cpp authors); this add-on's image replaces the wheel's `libtranscribe.so` with a modified build of 0.6.0 (accepts Q2_K and Q3_K weights; source, patch and licence in [`native/transcribe-cpp`](https://github.com/pommersche11b-netizen/ha-pi-asr/tree/main/wyoming-parakeet/native/transcribe-cpp)); the wheel bundles [`ggml`](https://github.com/ggml-org/ggml) (MIT, © 2023–2026 The ggml authors), [`miniz`](https://github.com/richgel999/miniz) (MIT, © 2013-2014 RAD Game Tools and Valve Software, © 2010-2014 Rich Geldreich) and [`Silero VAD`](https://github.com/snakers4/silero-vad) (MIT, © Silero Team), each with its licence file in the `dist-info` directory |
 | [wyoming](https://github.com/OHF-Voice/wyoming) 1.12.0 | MIT: [`LICENSE.md`](https://github.com/OHF-Voice/wyoming/blob/v1.12.0/LICENSE.md) (© 2023 Michael Hansen) |
 | [NumPy](https://github.com/numpy/numpy) 2.4.6 | BSD-3-Clause and bundled components: [`LICENSE.txt`](https://github.com/numpy/numpy/blob/v2.4.6/LICENSE.txt) |
 
@@ -96,4 +101,7 @@ Each wheel also carries its own licence files in its `*.dist-info` directory.
 
 The GGUF variants run through transcribe.cpp, a C/C++ transcription library on ggml
 ([repository](https://github.com/handy-computer/transcribe.cpp), MIT). It ships prebuilt
-wheels for Linux (aarch64 and x86_64) and macOS. This add-on loads only its CPU backend.
+wheels for Linux (aarch64 and x86_64) and macOS. This add-on loads only its CPU backend,
+and its image carries a modified build of the 0.6.0 library (the upstream patch adds
+Q2_K and Q3_K support); see `native/transcribe-cpp/` for the patch, the builds and the
+licence.

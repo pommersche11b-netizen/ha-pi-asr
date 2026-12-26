@@ -6,15 +6,20 @@ configuration:
       (automatisch erkannt, ~1 GB RAM). canary-int8: Englisch, Deutsch, Spanisch, Französisch.
       nemotron-int8: Englisch, Streaming; zu langsam für einen Pi 4. cohere-nano-int8: 14 Sprachen
       (Cohere Transcribe 2.0 Nano, ~0,6-0,7 GB RAM, etwa 4x langsamer als tdt-int8, nutzt die Sprache der Pipeline).
-      cohere-nano-q4km / cohere-nano-q4ks: dasselbe Modell als 4-Bit-GGUF-Dateien, weniger Speicher als cohere-nano-int8
-      (etwa 350 MB statt 610 MB bei einem kurzen Befehl, auf einem PC gemessen), auf einem Pi 4 wahrscheinlich langsamer (in Emulation etwa doppelt so lange wie int8);
-      q4ks ist eine Community-Konvertierung, nur auf Englisch kalibriert.
+      cohere-nano-q4km / q4ks / q3km / q3ks / q2k: dasselbe Modell als 4-, 3- oder 2-Bit-GGUF-Dateien, weniger Speicher als cohere-nano-int8
+      (403, 377, 350, 324 und 298 MB statt etwa 610 MB bei einem kurzen Befehl, auf einem PC gemessen), nicht schneller
+      (in Emulation etwa doppelt so lange wie int8, q3ks etwas langsamer und q2k noch langsamer); q4km ist die Konvertierung
+      der transcribe.cpp-Autoren, die anderen eine Community-Konvertierung, nur auf Englisch kalibriert; q2k ist die kleinste,
+      etwas langsamer und etwas ungenauer; auf einem echten Pi 4 keine gemessen.
       Lizenzen, vor dem ersten Download lesen: tdt-*, ctc-*, parakeet-v3-int8 und
       canary-int8 stehen unter CC-BY-4.0: https://creativecommons.org/licenses/by/4.0/legalcode |
       nemotron-int8 steht unter der NVIDIA Open Model License: https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/ |
       cohere-nano-int8 ist Apache-2.0: https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/LICENSE und https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8/blob/9bff1a1247b6d156ed361deecbebbc644faeba79/NOTICE.md |
       cohere-nano-q4km ist Apache-2.0: https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/blob/e964315c3683c5c767418452ccce0819f455ac11/README.md |
       cohere-nano-q4ks ist Apache-2.0: https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md |
+      cohere-nano-q3km ist Apache-2.0: https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md |
+      cohere-nano-q3ks ist Apache-2.0: https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md |
+      cohere-nano-q2k ist Apache-2.0: https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md |
       Alles, auch Bibliotheken: https://github.com/pommersche11b-netizen/ha-pi-asr/blob/main/wyoming-parakeet/THIRD_PARTY_NOTICES.md
   num_threads:
     name: CPU-Threads
@@ -81,7 +86,7 @@ configuration:
   clean_transcript:
     name: Bereinigtes Transkript (Cohere)
     description: >-
-      Nur für die cohere-nano-Modelle (cohere-nano-int8, cohere-nano-q4km und cohere-nano-q4ks). An lässt Füllwörter wie „äh“ weg (empfohlen). Aus behält sie. Wiederholte Wörter bleiben in beiden Fällen.
+      Nur für die cohere-nano-Modelle (cohere-nano-int8, cohere-nano-q4km, cohere-nano-q4ks, cohere-nano-q3km, cohere-nano-q3ks und cohere-nano-q2k). An lässt Füllwörter wie „äh“ weg (empfohlen). Aus behält sie. Wiederholte Wörter bleiben in beiden Fällen.
   word_lists:
     name: Wortlisten
     description: >-

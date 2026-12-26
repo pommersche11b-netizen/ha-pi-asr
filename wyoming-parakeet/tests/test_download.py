@@ -246,6 +246,9 @@ def test_variant_table_matches_spec() -> None:
         "cohere-nano-int8",
         "cohere-nano-q4km",
         "cohere-nano-q4ks",
+        "cohere-nano-q3km",
+        "cohere-nano-q3ks",
+        "cohere-nano-q2k",
     }
     assert models.VARIANTS["nemotron-int8"].kind == "streaming"
     assert models.VARIANTS["nemotron-int8"].sha256.startswith("78e2b79f")
@@ -634,6 +637,27 @@ def test_cohere_gguf_variants_are_pinned_and_complete() -> None:
             "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF"
             "/resolve/d2566ed5d4be81ac640858cef226563ffde21699",
         ),
+        "cohere-nano-q3km": (
+            "cohere-transcribe-2.0-nano-CQ-Q3_K_M.gguf",
+            279_326_944,
+            "dec5c6e6d44b960278f8b23dd3bcf5c06e6dff47c14401f09bcd1ac496f0b861",
+            "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF"
+            "/resolve/d2566ed5d4be81ac640858cef226563ffde21699",
+        ),
+        "cohere-nano-q3ks": (
+            "cohere-transcribe-2.0-nano-CQ-Q3_K_S.gguf",
+            251_705_568,
+            "c3d188669ba08e9f854baca96e6bcae585f9ae9a21e46c25ce2e06571e6eba35",
+            "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF"
+            "/resolve/d2566ed5d4be81ac640858cef226563ffde21699",
+        ),
+        "cohere-nano-q2k": (
+            "cohere-transcribe-2.0-nano-CQ-Q2_K.gguf",
+            224_096_992,
+            "0d8c46b05e0321e10c8805abc53010803f37bf75dba1dfd19db16dc98157dd36",
+            "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF"
+            "/resolve/d2566ed5d4be81ac640858cef226563ffde21699",
+        ),
     }
     int8 = models.VARIANTS["cohere-nano-int8"]
     for key, (filename, size, sha256, files_url) in expected.items():
@@ -981,6 +1005,29 @@ def test_gguf_missing_library_names_the_variant(
 
     with pytest.raises(RuntimeError, match="cohere-nano-q4km.*transcribe-cpp"):
         models.load_recognizer(directory, "cohere-nano-q4km", 2)
+
+
+@pytest.mark.parametrize(
+    "key", ["cohere-nano-q3km", "cohere-nano-q3ks", "cohere-nano-q2k"]
+)
+def test_gguf_small_quant_load_failure_points_at_the_patched_library(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    spec = _gguf_variant(monkeypatch, {"cohere.gguf": b"GGUF"}, key=key)
+    directory = tmp_path / spec.directory
+    directory.mkdir()
+    (directory / "cohere.gguf").write_bytes(b"GGUF")
+    calls: list[dict] = []
+    fake = _fake_transcribe_cpp(monkeypatch, calls)
+
+    class FailingModel:
+        def __init__(self, path: str, backend: str = "auto") -> None:
+            raise RuntimeError("unsupported quantisation type")
+
+    fake.Model = FailingModel
+    with pytest.raises(RuntimeError, match=f"{key}.*native/transcribe-cpp") as caught:
+        models.load_recognizer(directory, key, 2)
+    assert isinstance(caught.value.__cause__, RuntimeError)
 
 
 def test_other_models_never_import_transcribe_cpp(

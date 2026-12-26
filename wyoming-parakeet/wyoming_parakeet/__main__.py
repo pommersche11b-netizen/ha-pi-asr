@@ -18,6 +18,7 @@ from wyoming.server import AsyncTcpServer
 from . import __version__
 from .discovery import announce
 from .handler import ParakeetAsrHandler
+from .pauses import MAX_PAUSE_SECONDS, PauseCutter
 from .protocols import Transcriber
 from .recordings import Recorder, serve_web
 from .status import HEARTBEAT_SECONDS, DecodeSpeed, Status
@@ -57,7 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_VARIANT,
         help=(
             "110M English (tdt/ctc), parakeet-v3 (25 langs), canary (en/de/es/fr) "
-            "or cohere-nano (14 langs; int8, or 4-bit GGUF q4km/q4ks)"
+            "or cohere-nano (14 langs; int8, or smaller GGUF "
+            "q4km/q4ks/q3km/q3ks/q2k)"
         ),
     )
     parser.add_argument(
@@ -235,6 +237,7 @@ async def serve(
     version: str = __version__,
     lock: asyncio.Lock | None = None,
     vad_pool: VadPool | None = None,
+    pause_cutter: PauseCutter | None = None,
     voice_lock: VoiceLock | None = None,
     recorder: Recorder | None = None,
     slow_client: bool = False,
@@ -254,6 +257,7 @@ async def serve(
         version=version,
         lock=lock,
         vad_pool=vad_pool,
+        pause_cutter=pause_cutter,
         voice_lock=voice_lock,
         recorder=recorder,
         slow_client=slow_client,
@@ -298,6 +302,15 @@ def _lock_state(lock: VoiceLock | None) -> str:
     if lock.enrolled:
         return f"on, enrolled, threshold {lock.threshold:g}"
     return f"on, enrolling {lock.enrolled_count}/{lock.samples}"
+
+
+def _pause_cuts_enabled(variant: str, vad: bool, silence_seconds: float) -> bool:
+    """Whether silence cutting can help this variant and VAD configuration."""
+    from .models import get_variant
+
+    if get_variant(variant).kind not in ("cohere", "cohere-gguf"):
+        return False
+    return not vad or silence_seconds > MAX_PAUSE_SECONDS
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -352,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     vad_pool: VadPool | None = None
+    pause_cutter: PauseCutter | None = None
     voice_lock: VoiceLock | None = None
     recorder: Recorder | None = None
     words_store = WordStore(args.words_file or None)
@@ -402,10 +416,26 @@ def main(argv: list[str] | None = None) -> int:
             args.clean_transcript,
             words=words_store if args.word_lists else None,
         )
-        if args.vad:
+        cuts_pauses = _pause_cuts_enabled(
+            args.variant, args.vad, args.vad_silence_seconds
+        )
+        vad_model: Path | None = None
+        if args.vad or cuts_pauses:
             from .vad import ensure_vad_model
 
-            vad_model = ensure_vad_model(args.model_dir, allow_download=args.download)
+            try:
+                vad_model = ensure_vad_model(
+                    args.model_dir, allow_download=args.download
+                )
+            except Exception:
+                if args.vad:
+                    raise
+                _LOGGER.warning(
+                    "silence cutting needs the VAD model; continuing without it",
+                    exc_info=True,
+                )
+        if args.vad:
+            assert vad_model is not None
             vad_pool = VadPool(
                 vad_model,
                 args.vad_silence_seconds,
@@ -413,6 +443,14 @@ def main(argv: list[str] | None = None) -> int:
                 threshold=args.vad_threshold,
             )
             vad_pool.release(vad_pool.acquire())  # build one now, not on first use
+        if cuts_pauses and vad_model is not None:
+            try:
+                pause_cutter = PauseCutter(vad_model, args.max_seconds)
+            except Exception:
+                _LOGGER.warning(
+                    "silence cutting could not start; continuing without it",
+                    exc_info=True,
+                )
         if args.voice_lock:
             speaker_model = ensure_speaker_model(
                 args.model_dir, allow_download=args.download
@@ -452,6 +490,13 @@ def main(argv: list[str] | None = None) -> int:
     else:
         _LOGGER.info("word lists: off")
 
+    if pause_cutter is not None:
+        _LOGGER.info(
+            "silence cutting: on (pauses over %.1f s shortened for %s)",
+            MAX_PAUSE_SECONDS,
+            args.variant,
+        )
+
     status.set_phase("ready")
 
     try:
@@ -462,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_seconds=args.max_seconds,
                 variant=args.variant,
                 vad_pool=vad_pool,
+                pause_cutter=pause_cutter,
                 voice_lock=voice_lock,
                 recorder=recorder,
                 slow_client=args.slow_client,

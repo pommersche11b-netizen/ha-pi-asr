@@ -17,9 +17,9 @@ MIN_KEPT_SECONDS = 1.0
 
 #: A frame is audible above the noise floor, above the absolute floor, or it
 #: carries a meaningful fraction of the speech level.
-_AUDIBLE_FLOOR = 10 ** (-60 / 20)
-_NOISE_FACTOR = 3.0
-_SPEECH_FACTOR = 0.03
+AUDIBLE_FLOOR = 10 ** (-60 / 20)
+NOISE_FACTOR = 3.0
+SPEECH_FACTOR = 0.03
 
 
 def trim_silence(
@@ -61,7 +61,7 @@ def trim_silence(
         if outside.size:
             noise = min(noise, float(np.percentile(outside, 10)))
         speech = float(np.percentile(rms, 90))
-        threshold = max(_AUDIBLE_FLOOR, _NOISE_FACTOR * noise, _SPEECH_FACTOR * speech)
+        threshold = max(AUDIBLE_FLOOR, NOISE_FACTOR * noise, SPEECH_FACTOR * speech)
         audible = rms > threshold
 
         # Head: frames that overlap the part being cut (start..); keep the

@@ -1,7 +1,7 @@
 # Wyoming Parakeet ASR
 
 Local speech-to-text for Home Assistant: NVIDIA **Parakeet** and **Canary** and Cohere **Transcribe** models running on CPU
-via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (the Cohere 4-bit GGUF models via
+via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (the Cohere GGUF models via
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)), exposed as a **Wyoming**
 protocol service on port 10300. A drop-in sibling of `moonshine-onnx`: both appear in
 *Settings → Devices & services → Wyoming Protocol*, and you pick one per Assist pipeline.
@@ -18,7 +18,7 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere manylinux wheels f
 - Multilingual options: Parakeet TDT 0.6B v3 (25 European languages, detects the language
   itself), Canary 180M Flash (English, German, Spanish, French; uses the pipeline's
   language) and Cohere Transcribe 2.0 Nano (14 languages; uses the pipeline's language;
-  8-bit, or 4-bit GGUF with less memory).
+  8-bit, or smaller GGUF files with less memory).
 - Downloads and SHA-256-verifies its model on first start, then never touches the network
   while running.
 - Voice activity detection (Silero VAD, on by default, switchable) inside the service: sends Wyoming
@@ -52,10 +52,15 @@ Spanish and French test clips all transcribed correctly:
 |---|---|---|---|---|
 | `parakeet-v3-int8` | 25 European | 487 MB | ~920 MB | ~1.6x slower |
 | `canary-int8` | en, de, es, fr | 154 MB | ~430 MB | ~2.6x slower |
-| `cohere-nano-int8` | 14 languages | 518 MB | ~600 MB | ~4x slower; uses the pipeline language |
-| `cohere-nano-q4km` | 14 languages | 335 MB | ~360 MB | 4-bit GGUF via transcribe.cpp, about the same speed as int8 on a PC (emulated Pi 4: about 2x int8) |
-| `cohere-nano-q4ks` | 14 languages | 307 MB | ~340 MB | smaller 4-bit GGUF (community, English-calibrated), same speed picture |
+| `cohere-nano-int8` | 14 languages | 518 MB | ~610 MB | ~4x slower; uses the pipeline language |
+| `cohere-nano-q4km` | 14 languages | 335 MB | 403 MB | 4-bit GGUF via transcribe.cpp, not faster than int8 (emulated Pi 4: about 2x int8) |
+| `cohere-nano-q4ks` | 14 languages | 307 MB | 377 MB | smaller 4-bit GGUF (community, English-calibrated), same speed picture |
+| `cohere-nano-q3km` | 14 languages | 279 MB | 350 MB | 3-bit GGUF (community, English-calibrated), same speed picture |
+| `cohere-nano-q3ks` | 14 languages | 252 MB | 324 MB | smaller 3-bit GGUF, slightly slower in emulation |
+| `cohere-nano-q2k` | 14 languages | 224 MB | 298 MB | 2-bit GGUF, smallest, slightly slower and slightly less accurate |
 | `nemotron-int8` | en, streaming | 464 MB | ~950 MB | ~17x compute; not for a Pi 4 |
+
+The smaller Cohere files save memory, not time; none was timed on a real Pi 4.
 
 Design targets for a Pi 4 (not measured here; run `scripts/bench.py` on the Pi): RSS < 500 MB,
 cold start < 15 s, RTF ≤ 0.35. `scripts/bench.py` produces the real numbers.
@@ -149,8 +154,9 @@ Code here: MIT ([`LICENSE`](LICENSE)). Every model, library, licence and notice 
 Streaming 0.6B ([card](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)),
 NVIDIA Open Model License; Cohere Transcribe 2.0 Nano
 ([card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)), Apache-2.0, in the
-sherpa-onnx conversion by [Sporer](https://huggingface.co/Sporer) and the two GGUF
+sherpa-onnx conversion by [Sporer](https://huggingface.co/Sporer) and the GGUF
 conversions by
 [handy-computer](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) and
 [stridell](https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF).
-Runtime: k2-fsa sherpa-onnx (Apache-2.0) and transcribe.cpp with ggml (both MIT).
+Runtime: k2-fsa sherpa-onnx (Apache-2.0) and transcribe.cpp with ggml (both MIT); the image
+ships a patched transcribe.cpp library, see `wyoming-parakeet/native/transcribe-cpp/`.

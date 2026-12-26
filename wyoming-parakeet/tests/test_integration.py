@@ -97,6 +97,12 @@ def _test_wav(variant: str, wav: str) -> Path:
         ("cohere-nano-q4km", "de.wav", "de", ("wurst",)),
         ("cohere-nano-q4ks", "0.wav", "en", EXPECTED_WORDS),
         ("cohere-nano-q4ks", "de.wav", "de", ("wurst",)),
+        ("cohere-nano-q3km", "0.wav", "en", EXPECTED_WORDS),
+        ("cohere-nano-q3km", "de.wav", "de", ("wurst",)),
+        ("cohere-nano-q3ks", "0.wav", "en", EXPECTED_WORDS),
+        ("cohere-nano-q3ks", "de.wav", "de", ("wurst",)),
+        ("cohere-nano-q2k", "0.wav", "en", EXPECTED_WORDS),
+        ("cohere-nano-q2k", "de.wav", "de", ("wurst",)),
     ],
 )
 async def test_server_transcribes_test_wav(

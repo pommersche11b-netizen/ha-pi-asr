@@ -6,7 +6,7 @@ Canary 180M Flash (en/de/es/fr) and Cohere Transcribe 2.0 Nano (14 languages,
 8-bit).  Files are located by glob so fp32 and int8 archives, whose
 internal names differ only by the ``.int8`` infix, need no hardcoded paths.  The
 Cohere variants are plain Hugging Face file sets, pinned to one commit; the
-4-bit GGUF variants run through transcribe.cpp instead of sherpa-onnx.
+GGUF variants run through transcribe.cpp instead of sherpa-onnx.
 """
 
 from __future__ import annotations
@@ -302,6 +302,93 @@ VARIANTS: dict[str, Variant] = {
         model_url="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
         model_version="2.0-q4ks",
         display_name="cohere-transcribe-2.0-nano-q4ks",
+        languages=_COHERE_LANGUAGES,
+        vendor="Cohere Labs",
+        license="Apache-2.0",
+        license_url=(
+            "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated"
+            "-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md"
+        ),
+    ),
+    "cohere-nano-q3km": Variant(
+        key="cohere-nano-q3km",
+        size_bytes=279_326_944,
+        kind="cohere-gguf",
+        directory="cohere-transcribe-2.0-nano-q3km",
+        files_url=(
+            "https://huggingface.co/stridell/"
+            "cohere-transcribe-2.0-nano-calibrated-GGUF"
+            "/resolve/d2566ed5d4be81ac640858cef226563ffde21699"
+        ),
+        files=(
+            ModelFile(
+                "cohere-transcribe-2.0-nano-CQ-Q3_K_M.gguf",
+                "dec5c6e6d44b960278f8b23dd3bcf5c06e6dff47c14401f09bcd1ac496f0b861",
+                279_326_944,
+            ),
+        ),
+        model_name="cohere-transcribe-2.0-nano",
+        model_url="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        model_version="2.0-q3km",
+        display_name="cohere-transcribe-2.0-nano-q3km",
+        languages=_COHERE_LANGUAGES,
+        vendor="Cohere Labs",
+        license="Apache-2.0",
+        license_url=(
+            "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated"
+            "-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md"
+        ),
+    ),
+    "cohere-nano-q3ks": Variant(
+        key="cohere-nano-q3ks",
+        size_bytes=251_705_568,
+        kind="cohere-gguf",
+        directory="cohere-transcribe-2.0-nano-q3ks",
+        files_url=(
+            "https://huggingface.co/stridell/"
+            "cohere-transcribe-2.0-nano-calibrated-GGUF"
+            "/resolve/d2566ed5d4be81ac640858cef226563ffde21699"
+        ),
+        files=(
+            ModelFile(
+                "cohere-transcribe-2.0-nano-CQ-Q3_K_S.gguf",
+                "c3d188669ba08e9f854baca96e6bcae585f9ae9a21e46c25ce2e06571e6eba35",
+                251_705_568,
+            ),
+        ),
+        model_name="cohere-transcribe-2.0-nano",
+        model_url="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        model_version="2.0-q3ks",
+        display_name="cohere-transcribe-2.0-nano-q3ks",
+        languages=_COHERE_LANGUAGES,
+        vendor="Cohere Labs",
+        license="Apache-2.0",
+        license_url=(
+            "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated"
+            "-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md"
+        ),
+    ),
+    "cohere-nano-q2k": Variant(
+        key="cohere-nano-q2k",
+        size_bytes=224_096_992,
+        kind="cohere-gguf",
+        directory="cohere-transcribe-2.0-nano-q2k",
+        files_url=(
+            "https://huggingface.co/stridell/"
+            "cohere-transcribe-2.0-nano-calibrated-GGUF"
+            "/resolve/d2566ed5d4be81ac640858cef226563ffde21699"
+        ),
+        files=(
+            ModelFile(
+                "cohere-transcribe-2.0-nano-CQ-Q2_K.gguf",
+                "0d8c46b05e0321e10c8805abc53010803f37bf75dba1dfd19db16dc98157dd36",
+                224_096_992,
+            ),
+        ),
+        model_name="cohere-transcribe-2.0-nano",
+        model_url="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        model_version="2.0-q2k",
+        display_name="cohere-transcribe-2.0-nano-q2k",
         languages=_COHERE_LANGUAGES,
         vendor="Cohere Labs",
         license="Apache-2.0",
@@ -703,6 +790,13 @@ def _import_transcribe_cpp(variant: str):
     return transcribe_cpp
 
 
+#: Q2_K and Q3_K weights need the patched transcribe.cpp library shipped in
+#: native/transcribe-cpp; the official 0.6.0 library rejects them on load.
+_SMALL_QUANT_VARIANTS = frozenset(
+    {"cohere-nano-q3km", "cohere-nano-q3ks", "cohere-nano-q2k"}
+)
+
+
 class GgufTranscriber:
     """Cohere Transcribe 2.0 Nano through transcribe.cpp (GGUF weights).
 
@@ -878,8 +972,14 @@ def _load_gguf_recognizer(
         model = transcribe_cpp.Model(str(model_file), backend="cpu")
         session = model.session(n_threads=num_threads)
     except Exception as err:  # noqa: BLE001 - one clear failure for the caller
+        hint = ""
+        if variant in _SMALL_QUANT_VARIANTS:
+            hint = (
+                "; it needs the patched transcribe.cpp library from "
+                "native/transcribe-cpp"
+            )
         raise RuntimeError(
-            f"cannot load variant {variant} from {model_file}: {err}"
+            f"cannot load variant {variant} from {model_file}: {err}{hint}"
         ) from err
     _LOGGER.info(
         "loaded %s transcriber from %s (%d threads)",

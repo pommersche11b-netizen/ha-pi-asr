@@ -132,7 +132,13 @@ def test_words_page_counts_gguf_variants_as_spelling_fix_only(
     tmp_path: Path,
 ) -> None:
     store = WordStore(tmp_path / "words.json")
-    for variant in ("cohere-nano-q4km", "cohere-nano-q4ks"):
+    for variant in (
+        "cohere-nano-q4km",
+        "cohere-nano-q4ks",
+        "cohere-nano-q3km",
+        "cohere-nano-q3ks",
+        "cohere-nano-q2k",
+    ):
         status = Status(version="0.10.0", variant=variant, vad="off")
         server, port = _serve(store, status)
         try:

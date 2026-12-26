@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.11.0
+
+- Three smaller Cohere GGUF variants: `cohere-nano-q3km`, `cohere-nano-q3ks` and
+  `cohere-nano-q2k` (community conversion calibrated on English only, same repository,
+  pinned revision and Apache-2.0 licence as `cohere-nano-q4ks`). On 140 FLEURS clips
+  (70 en / 70 de) the word error rate was 4.6 / 3.9 % (`q4km`), 4.5 / 3.9 % (`q4ks`),
+  4.7 / 3.7 % (`q3km`), 4.8 / 3.9 % (`q3ks`) and 4.9 / 4.4 % (`q2k`); int8 was
+  4.6 / 4.4 %. Peak memory with a 4-second command on a PC was 403, 377, 350, 324 and
+  298 MB (int8 about 610 MB). The smaller files save memory, not time; `q2k` is the
+  smallest, slightly slower and slightly less accurate; none was timed on a real Pi 4.
+- The Docker image now replaces `libtranscribe.so` inside the `transcribe-cpp-native`
+  0.6.0 wheel with a rebuilt library from upstream commit
+  `fcdf11ce393741db1bf7a84c9d3b6d74c6684866` that accepts Q2_K and Q3_K weights (the
+  official 0.6.0 library rejects them although ggml supports them). Patch, builds and
+  rebuild script are in `native/transcribe-cpp/`. Loading `cohere-nano-q3km`,
+  `cohere-nano-q3ks` or `cohere-nano-q2k` with an unpatched library now fails with an
+  error naming the variant and pointing at that folder.
+- Cohere models now cut long pauses before the decode when `vad` is off or
+  `vad_silence_seconds` is above 1.8 s: pauses longer than 1.8 s are shortened to 0.5 s
+  after the speech and 0.5 s before the next speech; quiet words outside the detected
+  speech stay. Recordings, diagnosis and voice lock still use the full audio. Measured
+  on synthetic silence and noise about a quarter of the audio was removed and WER was
+  roughly unchanged. If commands get cut off at a pause mid-sentence, raise
+  `vad_silence_seconds` to about 1 to 1.2; the answer then comes that much later.
+  Defaults do not change.
+
 ## 0.10.0
 
 - Two new variants, `cohere-nano-q4km` and `cohere-nano-q4ks`: Cohere Transcribe 2.0 Nano

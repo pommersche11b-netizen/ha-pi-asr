@@ -27,6 +27,7 @@ from . import __version__
 from .audio import pcm_to_float32
 from .diag import ArrivalStats, Diagnosis, diagnose, loudest_frame_dbfs
 from .models import get_variant, model_display_name, resolve_language
+from .pauses import PauseCutter
 from .protocols import StreamSession, Transcriber
 from .recordings import Recorder
 from .status import DecodeSpeed
@@ -125,6 +126,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         version: str = __version__,
         lock: asyncio.Lock | None = None,
         vad_pool: VadPool | None = None,
+        pause_cutter: PauseCutter | None = None,
         no_speech_seconds: float = NO_SPEECH_SECONDS,
         voice_lock: VoiceLock | None = None,
         recorder: Recorder | None = None,
@@ -158,6 +160,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._stream_carry = b""
         self._stream_seconds = 0.0  # compute spent decoding while audio arrived
         self._vad_pool = vad_pool
+        self._pause_cutter = pause_cutter
         self._no_speech_seconds = no_speech_seconds
         self._silence_seconds: float | None = None
         self._endpointer: Endpointer | None = None
@@ -982,6 +985,12 @@ class ParakeetAsrHandler(AsyncEventHandler):
             start, end = trim_silence(samples, rate, speech_start, speech_end)
             if start > 0 or end < len(samples):
                 trimmed = samples[start:end]
+                decoded_seconds = len(trimmed) / rate if rate else 0.0
+        if stream is None and self._pause_cutter is not None:
+            source = trimmed if trimmed is not None else samples
+            cut = self._pause_cutter.cut(source, rate)
+            if cut is not source:
+                trimmed = cut
                 decoded_seconds = len(trimmed) / rate if rate else 0.0
 
         try:
