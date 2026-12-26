@@ -119,6 +119,15 @@ configuration:
       mehr falsche Punkte. Höher: Auch lange Abschnitte brauchen die volle
       section_pause_seconds. Bei einem Wert bis section_min_seconds genügt immer eine
       kurze Pause.
+  section_overlap_seconds:
+    name: Überlappung zwischen Abschnitten in Sekunden
+    description: >-
+      Nur zusammen mit „Längeres Diktat in Abschnitten erkennen“ (section_decode).
+      Wie viele Sekunden Sprache des vorherigen Abschnitts jeder weitere Abschnitt
+      noch einmal hört (0 bis 3; Standard 0 = aus). Zweimal gehörte Wörter werden
+      beim Zusammenfügen entfernt. 1 entfernt die meisten falschen Punkte zwischen
+      Abschnitten, dafür dauert die Antwort etwas länger (auf einem Pi 4 geschätzt rund
+      1 Sekunde). Die Wörter werden dadurch nicht genauer. 0 ist am schnellsten.
   resume_listening:
     name: Weiter zuhören, während der Text erkannt wird
     description: >-

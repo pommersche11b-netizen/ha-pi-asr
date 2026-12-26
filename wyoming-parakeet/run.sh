@@ -32,6 +32,7 @@ EARLY_THRESHOLD=$(opt early_threshold "")
 SECTION_MIN_SECONDS=$(opt section_min_seconds "4")
 SECTION_PAUSE_SECONDS=$(opt section_pause_seconds "0.5")
 SECTION_SOFT_SECONDS=$(opt section_soft_seconds "8")
+SECTION_OVERLAP_SECONDS=$(opt section_overlap_seconds "0")
 RESUME_LISTENING=$(opt resume_listening "false")
 DEBUG_RECORDINGS=$(opt debug_recordings "0")
 CLEAN_TRANSCRIPT=$(opt clean_transcript "true")
@@ -69,6 +70,7 @@ SECTION_ARGS+=(
     --section-min-seconds "${SECTION_MIN_SECONDS}"
     --section-pause-seconds "${SECTION_PAUSE_SECONDS}"
     --section-soft-seconds "${SECTION_SOFT_SECONDS}"
+    --section-overlap-seconds "${SECTION_OVERLAP_SECONDS}"
 )
 
 RESUME_ARGS=(--no-resume-listening)
@@ -96,7 +98,7 @@ fi
 MODEL_DIR=/data/models
 mkdir -p "${MODEL_DIR}"
 
-echo "wyoming-parakeet: variant=${VARIANT} clean_transcript=${CLEAN_TRANSCRIPT} word_lists=${WORD_LISTS} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} vad=${VAD} vad_silence_seconds=${VAD_SILENCE_SECONDS} vad_threshold=${VAD_THRESHOLD} early_decode=${EARLY_DECODE} early_pause_seconds=${EARLY_PAUSE_SECONDS} early_threshold=${EARLY_THRESHOLD:-auto} section_decode=${SECTION_DECODE} section_min_seconds=${SECTION_MIN_SECONDS} section_pause_seconds=${SECTION_PAUSE_SECONDS} section_soft_seconds=${SECTION_SOFT_SECONDS} resume_listening=${RESUME_LISTENING} slow_client=${SLOW_CLIENT} slow_client_seconds=${SLOW_CLIENT_SECONDS} voice_lock=${VOICE_LOCK} voice_lock_samples=${VOICE_LOCK_SAMPLES} voice_lock_threshold=${VOICE_LOCK_THRESHOLD} voice_lock_reset=${VOICE_LOCK_RESET} debug_recordings=${DEBUG_RECORDINGS} debug_dir=/share/parakeet-debug web_port=8099 log_level=${LOG_LEVEL}"
+echo "wyoming-parakeet: variant=${VARIANT} clean_transcript=${CLEAN_TRANSCRIPT} word_lists=${WORD_LISTS} threads=${NUM_THREADS} max_seconds=${MAX_SECONDS} vad=${VAD} vad_silence_seconds=${VAD_SILENCE_SECONDS} vad_threshold=${VAD_THRESHOLD} early_decode=${EARLY_DECODE} early_pause_seconds=${EARLY_PAUSE_SECONDS} early_threshold=${EARLY_THRESHOLD:-auto} section_decode=${SECTION_DECODE} section_min_seconds=${SECTION_MIN_SECONDS} section_pause_seconds=${SECTION_PAUSE_SECONDS} section_soft_seconds=${SECTION_SOFT_SECONDS} section_overlap_seconds=${SECTION_OVERLAP_SECONDS} resume_listening=${RESUME_LISTENING} slow_client=${SLOW_CLIENT} slow_client_seconds=${SLOW_CLIENT_SECONDS} voice_lock=${VOICE_LOCK} voice_lock_samples=${VOICE_LOCK_SAMPLES} voice_lock_threshold=${VOICE_LOCK_THRESHOLD} voice_lock_reset=${VOICE_LOCK_RESET} debug_recordings=${DEBUG_RECORDINGS} debug_dir=/share/parakeet-debug web_port=8099 log_level=${LOG_LEVEL}"
 echo "wyoming-parakeet: model_dir=${MODEL_DIR} (arch=$(uname -m))"
 
 exec python3 -m wyoming_parakeet \

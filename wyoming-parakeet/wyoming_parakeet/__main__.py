@@ -22,6 +22,7 @@ from .early import (
     FLOAT_TOLERANCE,
     PAUSE_MARGIN_SECONDS,
     SECTION_MIN_SECONDS,
+    SECTION_OVERLAP_SECONDS,
     SECTION_PAUSE_SECONDS,
     SECTION_SOFT_SECONDS,
     EarlyDecoder,
@@ -155,6 +156,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=SECTION_SOFT_SECONDS,
         help=(
             "section length from which any early pause keeps a section "
+            "(with --section-decode)"
+        ),
+    )
+    parser.add_argument(
+        "--section-overlap-seconds",
+        type=_float_range(0.0, 3.0),
+        default=SECTION_OVERLAP_SECONDS,
+        help=(
+            "seconds of the previous section's speech each section repeats "
             "(with --section-decode)"
         ),
     )
@@ -618,6 +628,7 @@ def main(argv: list[str] | None = None) -> int:
         min_seconds=args.section_min_seconds,
         pause_seconds=args.section_pause_seconds,
         soft_seconds=args.section_soft_seconds,
+        overlap_seconds=args.section_overlap_seconds,
     )
     section_pause = section_settings.effective_pause_seconds(args.early_pause_seconds)
     section_decode = args.section_decode
@@ -642,6 +653,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             section_decode = False
         else:
+            overlap_note = (
+                ", each repeats the last %g s of the one before"
+                % section_settings.overlap_seconds
+                if section_settings.overlap_seconds > 0
+                else ""
+            )
             if args.section_pause_seconds < args.early_pause_seconds - FLOAT_TOLERANCE:
                 _LOGGER.info(
                     "section decode: section pause of %g s is shorter than the "
@@ -655,17 +672,19 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 _LOGGER.info(
                     "section decode: on (keeps sections of at least %g s at any "
-                    "early pause from %g s on)",
+                    "early pause from %g s on%s)",
                     section_settings.min_seconds,
                     section_pause,
+                    overlap_note,
                 )
             else:
                 _LOGGER.info(
                     "section decode: on (keeps sections of at least %g s at pauses "
-                    "of at least %g s; from %g s on at any short pause)",
+                    "of at least %g s; from %g s on at any short pause%s)",
                     section_settings.min_seconds,
                     section_pause,
                     section_settings.soft_seconds,
+                    overlap_note,
                 )
 
     resume_listening = args.resume_listening

@@ -114,6 +114,15 @@ configuration:
       to 300; default 8). Lower: less waiting, but more false full stops. Higher: long
       sections also need the full section_pause_seconds. At or below
       section_min_seconds, a short pause is always enough.
+  section_overlap_seconds:
+    name: Overlap between sections in seconds
+    description: >-
+      Only with "Transcribe long dictation in sections" (section_decode) on. How
+      many seconds of the previous section's speech each later section hears
+      again (0 to 3; default 0 = off). Words heard twice are removed when the
+      texts are joined. 1 removes most false full stops between sections, but
+      the answer takes a little longer (about 1 second on a Pi 4, estimated). It does not
+      make the words more accurate. 0 is fastest.
   resume_listening:
     name: Keep listening while the text is decoded
     description: >-

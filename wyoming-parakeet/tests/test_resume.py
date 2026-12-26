@@ -12,7 +12,7 @@ from wyoming.audio import AudioChunk, AudioStart
 from wyoming.event import Event
 
 from wyoming_parakeet import __main__ as main_module
-from wyoming_parakeet.early import EarlyDecoder
+from wyoming_parakeet.early import EarlyDecoder, SectionSettings
 from wyoming_parakeet.handler import ParakeetAsrHandler
 from wyoming_parakeet.vad import (
     EARLY_SILENCE_SECONDS,
@@ -476,6 +476,47 @@ async def test_resuming_twice_keeps_every_part_once(early, section, caplog) -> N
     assert _types(h).count("voice-stopped") == 1
     assert "went on 2x after the detected end" in caplog.text
     assert ("1 section done while you spoke" in caplog.text) is (early and section)
+
+
+@pytest.mark.asyncio
+async def test_resume_sections_with_overlap_joins_repeated_words(caplog) -> None:
+    caplog.set_level("INFO")
+    tr = AudioTranscriber()
+    tr.block_always = True
+    settings = SectionSettings(
+        min_seconds=4.0,
+        pause_seconds=0.5,
+        soft_seconds=8.0,
+        overlap_seconds=1.0,
+    )
+    h = _handler(
+        tr,
+        early=True,
+        section=True,
+        pool=ResumePool(0.96),
+        section_settings=settings,
+    )
+    await _begin(h)
+    for level in (3000, 4000, 5000):
+        await _feed(h, level, 80)
+        await _feed(h, SILENCE, 6)
+        if level == 3000:
+            await _until(lambda: h._early_attempt and h._early_attempt.range)
+        await _feed(h, SILENCE, 12)
+        await _until(lambda: h._ending is not None)
+        assert _transcripts(h) == []
+    tr.block_always = False
+    tr.block_at = None
+    tr.allow()
+    await _until(lambda: _transcripts(h))
+    assert _transcripts(h) == ["3000 4000 5000"]
+    assert "1 section done while you spoke" in caplog.text
+    assert len(tr.audio) == 2
+    second = np.round(np.asarray(tr.audio[1]) * 32768).astype(int)
+    positive = second[second > 0]
+    assert positive.size > 0
+    assert int(positive[0]) == 3000
+    assert int(positive[-1]) == 5000
 
 
 @pytest.mark.asyncio

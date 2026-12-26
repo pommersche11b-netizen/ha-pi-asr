@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0
+
+- New option `section_overlap_seconds` (0 to 3, default 0 = off): with `section_decode`
+  on, each section after the first also hears the last seconds of speech of the previous
+  section, and the words heard twice are removed when the texts are joined. Off keeps the
+  previous behaviour exactly. It removes most false full stops at section boundaries; it does
+  not change the number of wrong words. Each repeat adds a little decode time.
+
 ## 0.15.0
 
 - New option `resume_listening` (off by default): when the end of speech is detected, the

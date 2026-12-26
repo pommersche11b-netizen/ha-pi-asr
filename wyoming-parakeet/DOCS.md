@@ -23,6 +23,7 @@ on the CPU through sherpa-onnx (and transcribe.cpp for the Cohere GGUF models) a
 | `section_min_seconds` | float 1–60 | `4` | With `section_decode` on: shortest speech before a pause keeps a section. Lower means shorter sections and more false full stops. |
 | `section_pause_seconds` | float 0.2–5 | `0.5` | With `section_decode` on: shortest pause that keeps a section. Lower makes the wait shorter but adds false full stops. |
 | `section_soft_seconds` | float 1–300 | `8` | With `section_decode` on: section length from which any early pause keeps a section. Lower finishes sections sooner but with less context. |
+| `section_overlap_seconds` | float 0–3 | `0` | With `section_decode` on: seconds of the previous section's speech that each later section hears again; words heard twice are removed when the texts are joined. 0 = off. |
 | `resume_listening` | bool | `false` | With `vad` on: keep listening while the detected end is decoded; if you speak again before the text is sent, the command goes on. See [Resume listening](#resume-listening). |
 | `slow_client` | bool | `false` | With `vad` on: enable fallback limits only for streams detected as slow. |
 | `slow_client_seconds` | int 1–120 | `3` | Only while a stream is slow: transcribe after this many received audio seconds or this many wall seconds without a chunk. Longer commands may be cut short. |
@@ -301,7 +302,15 @@ With a `vad_silence_seconds` at or below that, the log says why it stays off.
 - `max_seconds` (default 30) still ends the command.
 - Short commands that never reach a kept pause are unaffected.
 - A section boundary can put a full stop in the middle of a sentence. The model sees each
-  section separately, so a sentence that spans a pause may be split there.
+  section separately, so a sentence that spans a pause may be split there. With
+  `section_overlap_seconds` above 0 (up to 3 s), each section after the first hears the
+  last seconds of speech of the one before, and the words heard twice are removed when
+  the texts are joined. That removes most of these full stops. On a PC, 90 dictations of two
+  read FLEURS sentences (German and English, `cohere-nano-q4km`, `section_min_seconds` 2 and
+  `section_pause_seconds` 0.3) had 220 full stops inside the text without overlap, 129 with 1 s
+  and 126 when decoded whole. Wrong words stayed the same within chance (222 without, 216 with
+  1 s, of 4067). An overlap of 0.5 s removed fewer full stops, and 1.5 or 2 s were no better
+  than 1 s. Each section then decodes about 1.3 s more audio, estimated at 1 s on a Pi 4.
 - Word-list fixes run per section.
 - A second satellite may have to wait for a section; sections are decoded in order.
 - It does not change accuracy much. On a PC, 100 dictations of two read FLEURS sentences
@@ -323,6 +332,9 @@ Tuning:
 - Raise them: fewer and longer sections, more context, but more is left to decode when you stop.
 - Raise `early_threshold`: pauses are found more easily in noise, but a section may then end inside a
   softly spoken word. No audio is lost, but that word can come out wrong.
+- Set `section_overlap_seconds` to 1 if false full stops at section boundaries bother you. It costs
+  a little speed, so keep 0 for the fastest answer. If the model hears a repeated word very
+  differently the second time, both versions stay in the text.
 
 ### Resume listening
 

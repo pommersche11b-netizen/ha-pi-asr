@@ -15,12 +15,13 @@ from wyoming.event import Event
 from wyoming_parakeet import __main__ as main_module
 from wyoming_parakeet.early import (
     SECTION_MIN_SECONDS,
+    SECTION_OVERLAP_SECONDS,
     SECTION_PAUSE_SECONDS,
     SECTION_SOFT_SECONDS,
     EarlyDecoder,
     SectionSettings,
 )
-from wyoming_parakeet.handler import ParakeetAsrHandler
+from wyoming_parakeet.handler import ParakeetAsrHandler, _join_overlaps
 from wyoming_parakeet.vad import (
     EARLY_SILENCE_SECONDS,
     MIN_SPEECH_SECONDS,
@@ -296,6 +297,55 @@ def _transcripts(handler: Recorder) -> list[str]:
     return [event.data["text"] for event in handler.sent if event.type == "transcript"]
 
 
+RAMP_SPEECH_BASE = 8_000_000
+RAMP_THRESHOLD = 0.002
+
+
+def _ramp_chunk(index: int, speech: bool) -> Event:
+    start = index * CHUNK
+    values = np.arange(start, start + CHUNK, dtype=np.int64)
+    if speech:
+        values = values + RAMP_SPEECH_BASE
+    return AudioChunk(
+        audio=values.astype(np.int32).tobytes(),
+        rate=RATE,
+        width=4,
+        channels=1,
+    ).event()
+
+
+async def _feed_ramp(handler, start_chunk: int, speech: bool, chunks: int) -> None:
+    for index in range(start_chunk, start_chunk + chunks):
+        await handler.handle_event(_ramp_chunk(index, speech))
+
+
+def _ramp_range(samples: np.ndarray) -> tuple[int, int]:
+    values = np.rint(samples.astype(np.float64) * 2147483648.0).astype(np.int64)
+    indices = np.where(
+        values >= RAMP_SPEECH_BASE // 2, values - RAMP_SPEECH_BASE, values
+    )
+    assert indices.size > 0
+    assert np.array_equal(indices, np.arange(indices[0], indices[0] + indices.size))
+    return int(indices[0]), int(indices[-1]) + 1
+
+
+async def _first_section(handler, transcriber) -> object:
+    await _begin(handler, width=4)
+    await _feed_ramp(handler, 0, True, 64)
+    await _feed_ramp(handler, 64, False, 8)
+    await _wait_until(
+        lambda: (
+            handler._early_attempt is not None
+            and handler._early_attempt.section_end == 70_656
+        )
+    )
+    attempt = handler._early_attempt
+    await _wait_until(lambda: attempt.task is not None and attempt.task.done())
+    await _feed_ramp(handler, 72, True, 64)
+    assert len(handler._early_sections) == 1
+    return handler._early_sections[0]
+
+
 def _fake_attempt(*, speech_end: float, section_start: float, paused_ms: int):
     return SimpleNamespace(
         cancelled=threading.Event(),
@@ -367,6 +417,7 @@ def test_section_settings_defaults_match_constants() -> None:
     assert settings.min_seconds == SECTION_MIN_SECONDS == 4.0
     assert settings.pause_seconds == SECTION_PAUSE_SECONDS == 0.5
     assert settings.soft_seconds == SECTION_SOFT_SECONDS == 8.0
+    assert settings.overlap_seconds == SECTION_OVERLAP_SECONDS == 0.0
     assert settings.effective_pause_seconds(EARLY_SILENCE_SECONDS) == 0.5
     assert settings.effective_pause_seconds(0.9) == 0.9
 
@@ -797,6 +848,183 @@ async def test_section_decode_off_matches_normal_logs(caplog) -> None:
     assert len(fake.calls) == 1
 
 
+# --------------------------------------------------------------- overlap
+
+
+class FailSecondTranscriber(SectionTranscriber):
+    def __init__(self) -> None:
+        super().__init__(texts=["one", "two", "rest"])
+        self.fail_release = threading.Event()
+
+    def transcribe(self, samples, rate, language=None) -> str:
+        if len(self.calls) == 1:
+            self.calls.append((samples.copy(), rate))
+            self._cancel.clear()
+            self.started.set()
+            self.fail_release.wait(5.0)
+            raise RuntimeError("boom")
+        return super().transcribe(samples, rate, language)
+
+
+def _overlap_handler(transcriber, overlap: float):
+    return _handler(
+        transcriber,
+        pool=SectionPool(threshold=RAMP_THRESHOLD),
+        section_settings=SectionSettings(
+            min_seconds=4.0,
+            pause_seconds=0.5,
+            soft_seconds=8.0,
+            overlap_seconds=overlap,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_overlap_early_piece_range_and_boundary_unchanged() -> None:
+    fake = SectionTranscriber(texts=["one", "two", "three", "four"])
+    handler = _overlap_handler(fake, 1.0)
+    prev = await _first_section(handler, fake)
+    assert _ramp_range(fake.calls[0][0]) == (0, 70_656)
+    await _feed_ramp(handler, 136, False, 8)
+    await _wait_until(
+        lambda: (
+            handler._early_attempt is not None
+            and handler._early_attempt.section_end == 144_384
+        )
+    )
+    attempt = handler._early_attempt
+    await _wait_until(lambda: attempt.task is not None and attempt.task.done())
+    assert prev.base_sample == 0
+    assert prev.section_end == 70_656
+    assert attempt.base_sample == prev.section_end == 70_656
+    assert attempt.section_end == 144_384
+    assert attempt.lead_samples == 21_312
+    assert attempt.section_start_seconds == pytest.approx(70_656 / RATE)
+    assert _ramp_range(fake.calls[1][0]) == (49_344, 144_384)
+    await _feed_ramp(handler, 144, True, 64)
+    await handler.handle_event(Event("audio-stop", {}))
+    assert _transcripts(handler)
+
+
+@pytest.mark.asyncio
+async def test_overlap_zero_passes_exact_old_ranges() -> None:
+    fake = SectionTranscriber(texts=["one", "two", "three", "four"])
+    handler = _overlap_handler(fake, 0.0)
+    await _first_section(handler, fake)
+    assert _ramp_range(fake.calls[0][0]) == (0, 70_656)
+    await _feed_ramp(handler, 136, False, 8)
+    await _wait_until(
+        lambda: (
+            handler._early_attempt is not None
+            and handler._early_attempt.section_end == 144_384
+        )
+    )
+    attempt = handler._early_attempt
+    await _wait_until(lambda: attempt.task is not None and attempt.task.done())
+    assert attempt.lead_samples == 0
+    assert attempt.base_sample == 70_656
+    assert _ramp_range(fake.calls[1][0]) == (70_656, 144_384)
+    await _feed_ramp(handler, 144, True, 64)
+    await handler.handle_event(Event("audio-stop", {}))
+
+
+@pytest.mark.asyncio
+async def test_overlap_plain_tail_decode_range() -> None:
+    fake = SectionTranscriber(texts=["one", "two"])
+    handler = _overlap_handler(fake, 1.0)
+    await _first_section(handler, fake)
+    await _feed_ramp(handler, 136, True, 20)
+    await handler.handle_event(Event("audio-stop", {}))
+    assert len(fake.calls) == 2
+    assert _ramp_range(fake.calls[1][0]) == (49_344, 156 * CHUNK)
+    assert _transcripts(handler) == ["one two"]
+
+
+@pytest.mark.asyncio
+async def test_overlap_failed_section_tail_uses_last_used_section() -> None:
+    fake = FailSecondTranscriber()
+    handler = _overlap_handler(fake, 1.0)
+    prev = await _first_section(handler, fake)
+    await _feed_ramp(handler, 136, False, 8)
+    await _wait_until(lambda: len(fake.calls) == 2)
+    await _feed_ramp(handler, 144, True, 64)
+    assert len(handler._early_sections) == 2
+    failed = handler._early_sections[1]
+    assert failed.base_sample == prev.section_end == 70_656
+    fake.fail_release.set()
+    await _wait_until(lambda: failed.task is not None and failed.task.done())
+    await _feed_ramp(handler, 208, True, 20)
+    await handler.handle_event(Event("audio-stop", {}))
+    assert _transcripts(handler) == ["one rest"]
+    assert _ramp_range(fake.calls[-1][0]) == (49_344, 228 * CHUNK)
+
+
+@pytest.mark.asyncio
+async def test_overlap_final_attempt_range() -> None:
+    fake = SectionTranscriber(texts=["one", "two"])
+    handler = _overlap_handler(fake, 1.0)
+    prev = await _first_section(handler, fake)
+    endpointer = SimpleNamespace(speech_start_seconds=0.0, speech_end_seconds=None)
+    stop_bytes = len(handler._pcm)
+    attempt = handler._start_final_attempt(endpointer, stop_bytes, 4, None, None)
+    await _wait_until(lambda: attempt.task is not None and attempt.task.done())
+    assert attempt.base_sample == prev.section_end == 70_656
+    assert attempt.lead_samples == 21_312
+    assert attempt.section_end == 136 * CHUNK
+    assert _ramp_range(fake.calls[1][0]) == (49_344, 136 * CHUNK)
+
+
+@pytest.mark.asyncio
+async def test_overlap_final_attempt_clipped_to_stop_bytes() -> None:
+    fake = SectionTranscriber(texts=["one", "two"])
+    handler = _overlap_handler(fake, 1.0)
+    await _first_section(handler, fake)
+    endpointer = SimpleNamespace(speech_start_seconds=0.0, speech_end_seconds=None)
+    stop_samples = 60_000
+    attempt = handler._start_final_attempt(endpointer, stop_samples * 4, 4, None, None)
+    await _wait_until(lambda: attempt.task is not None and attempt.task.done())
+    assert attempt.base_sample == stop_samples
+    assert attempt.lead_samples == stop_samples - 49_344
+    assert _ramp_range(fake.calls[1][0]) == (49_344, stop_samples)
+
+
+def test_section_lead_clamps_and_returns_zero() -> None:
+    handler = _handler(section=True)
+    handler._rate = RATE
+    handler._sections = SectionSettings(overlap_seconds=3.0)
+    prev = SimpleNamespace(
+        speech_end_seconds=1.2, base_sample=5_000, section_end=20_000
+    )
+    assert handler._section_lead(prev) == 15_000
+    assert handler._section_lead(prev, boundary=8_000) == 3_000
+    assert handler._section_lead(prev, boundary=4_000) == 0
+    handler._sections = SectionSettings(overlap_seconds=0.0)
+    assert handler._section_lead(prev) == 0
+    handler._sections = SectionSettings(overlap_seconds=1.0)
+    assert handler._section_lead(None) == 0
+    no_end = SimpleNamespace(speech_end_seconds=None, base_sample=0, section_end=20_000)
+    assert handler._section_lead(no_end) == 0
+
+
+def test_join_overlaps_appends_plainly_after_empty_piece() -> None:
+    pieces = [
+        ("turn on the kitchen light", 0),
+        ("", 0),
+        ("the kitchen light please", 16_000),
+    ]
+    assert (
+        _join_overlaps(pieces, RATE)
+        == "turn on the kitchen light the kitchen light please"
+    )
+    assert (
+        _join_overlaps(
+            [("turn on the kitchen light", 0), ("the kitchen light please", 16_000)],
+            RATE,
+        )
+        == "turn on the kitchen light please"
+    )
+
+
 # --------------------------------------------------------------- startup
 
 
@@ -823,6 +1051,7 @@ def test_cli_pause_options_defaults_ranges_and_rejections() -> None:
     assert defaults.section_min_seconds == SECTION_MIN_SECONDS == 4.0
     assert defaults.section_pause_seconds == SECTION_PAUSE_SECONDS == 0.5
     assert defaults.section_soft_seconds == SECTION_SOFT_SECONDS == 8.0
+    assert defaults.section_overlap_seconds == SECTION_OVERLAP_SECONDS == 0.0
 
     low = parser.parse_args(
         [
@@ -838,8 +1067,11 @@ def test_cli_pause_options_defaults_ranges_and_rejections() -> None:
             "0.2",
             "--section-soft-seconds",
             "1",
+            "--section-overlap-seconds",
+            "0",
         ]
     )
+    assert low.section_overlap_seconds == 0.0
     assert low.early_pause_seconds == 0.2
     assert low.early_threshold == 0.1
     assert low.section_min_seconds == 1.0
@@ -860,8 +1092,11 @@ def test_cli_pause_options_defaults_ranges_and_rejections() -> None:
             "5",
             "--section-soft-seconds",
             "300",
+            "--section-overlap-seconds",
+            "3",
         ]
     )
+    assert high.section_overlap_seconds == 3.0
     assert high.early_pause_seconds == 3.0
     assert high.early_threshold == 0.95
     assert high.section_min_seconds == 60.0
@@ -886,6 +1121,10 @@ def test_cli_pause_options_defaults_ranges_and_rejections() -> None:
         ("--section-soft-seconds", "0.99"),
         ("--section-soft-seconds", "300.01"),
         ("--section-soft-seconds", "inf"),
+        ("--section-overlap-seconds", "-0.01"),
+        ("--section-overlap-seconds", "3.01"),
+        ("--section-overlap-seconds", "nan"),
+        ("--section-overlap-seconds", "inf"),
     ]:
         with pytest.raises(SystemExit) as info:
             parser.parse_args(["--model-dir", "/m", flag, raw])
@@ -1010,6 +1249,39 @@ def test_main_logs_active_section_decode(monkeypatch, caplog) -> None:
         "of at least 0.5 s; from 8 s on at any short pause)"
     )
     assert expected_info in caplog.text
+    assert "each repeats the last" not in caplog.text
+
+
+def test_main_logs_section_overlap_only_when_enabled(monkeypatch, caplog) -> None:
+    class Model:
+        def cancel(self):
+            pass
+
+    _patch_main(monkeypatch, Model)
+    with caplog.at_level(logging.INFO):
+        assert (
+            main_module.main(
+                [
+                    "--model-dir",
+                    "/m",
+                    "--vad",
+                    "--early-decode",
+                    "--section-decode",
+                    "--variant",
+                    "cohere-nano-q3km",
+                    "--vad-silence-seconds",
+                    "1.0",
+                    "--section-overlap-seconds",
+                    "1.5",
+                ]
+            )
+            == 0
+        )
+    assert (
+        "section decode: on (keeps sections of at least 4 s at pauses "
+        "of at least 0.5 s; from 8 s on at any short pause, each repeats "
+        "the last 1.5 s of the one before)"
+    ) in caplog.text
 
 
 def test_main_logs_configured_pause_values(monkeypatch, caplog) -> None:
@@ -1239,6 +1511,8 @@ def test_main_passes_early_and_section_settings(monkeypatch) -> None:
                 "0.8",
                 "--section-soft-seconds",
                 "9",
+                "--section-overlap-seconds",
+                "1.5",
             ]
         )
         == 0
@@ -1246,6 +1520,6 @@ def test_main_passes_early_and_section_settings(monkeypatch) -> None:
     assert pool_kwargs["early_pause_seconds"] == 0.5
     assert pool_kwargs["early_threshold"] == 0.7
     assert pool_kwargs["threshold"] == 0.5
-    assert serve_kwargs["section_settings"] == SectionSettings(3.0, 0.8, 9.0)
+    assert serve_kwargs["section_settings"] == SectionSettings(3.0, 0.8, 9.0, 1.5)
     assert serve_kwargs["early_decode"] is True
     assert serve_kwargs["section_decode"] is True

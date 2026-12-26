@@ -41,6 +41,8 @@ TAIL_CHECK_SECONDS = 0.2
 SECTION_MIN_SECONDS = 4.0
 SECTION_PAUSE_SECONDS = 0.5
 SECTION_SOFT_SECONDS = 8.0
+#: Seconds of the previous section's speech each later section repeats.
+SECTION_OVERLAP_SECONDS = 0.0
 
 #: Headroom the endpointer's silence needs over a pause length.
 PAUSE_MARGIN_SECONDS = 0.1
@@ -60,6 +62,7 @@ class SectionSettings:
     min_seconds: float = SECTION_MIN_SECONDS
     pause_seconds: float = SECTION_PAUSE_SECONDS
     soft_seconds: float = SECTION_SOFT_SECONDS
+    overlap_seconds: float = SECTION_OVERLAP_SECONDS
 
     def effective_pause_seconds(self, early_pause_seconds: float) -> float:
         """A pause is detected no earlier than the early pause it waits for."""
@@ -103,6 +106,7 @@ class EarlyAttempt:
         language: str,
         pause_cutter: PauseCutter | None,
         base_sample: int = 0,
+        lead_samples: int = 0,
         trim_head: bool = True,
         trim_tail: bool = True,
         section_start_seconds: float | None = None,
@@ -117,12 +121,14 @@ class EarlyAttempt:
         self._width = width
         self._channels = channels
         # Speech positions are absolute stream seconds; ``base_sample`` is the
-        # absolute sample where this attempt's pcm slice starts.
+        # section boundary and the pcm slice may start ``lead_samples`` before it.
         self._speech_start_seconds = speech_start_seconds
         self._speech_end_seconds = speech_end_seconds
         self._language = language
         self._pause_cutter = pause_cutter
         self.base_sample = base_sample
+        self.lead_samples = lead_samples
+        self._pcm_start = base_sample - lead_samples
         self._trim_head = trim_head
         self._trim_tail = trim_tail
         self.section_start_seconds = (
@@ -135,7 +141,7 @@ class EarlyAttempt:
         #: Section mode keeps this as the next section's boundary and never
         #: trims the tail, so contiguous slices cover every sample once.
         frame = width * channels
-        self.section_end = base_sample + (len(pcm) // frame if frame > 0 else 0)
+        self.section_end = self._pcm_start + (len(pcm) // frame if frame > 0 else 0)
         #: Sample range of the buffer this attempt decodes (set by the worker).
         self.range: tuple[int, int] | None = None
         self.task: asyncio.Task | None = None
@@ -196,12 +202,12 @@ class EarlyAttempt:
         rate, width, channels = self._rate, self._width, self._channels
         samples = pcm_to_float32(self._pcm, width, channels)
         speech_start = (
-            max(self._speech_start_seconds * rate - self.base_sample, 0.0)
+            max(self._speech_start_seconds * rate - self._pcm_start, 0.0)
             if self._speech_start_seconds is not None
             else None
         )
         speech_end = (
-            max(self._speech_end_seconds * rate - self.base_sample, 0.0)
+            max(self._speech_end_seconds * rate - self._pcm_start, 0.0)
             if self._speech_end_seconds is not None
             else None
         )
@@ -224,8 +230,8 @@ class EarlyAttempt:
                 trim_tail=self._trim_tail,
             )
             self.range = (
-                self.base_sample + prepared.start,
-                self.base_sample + prepared.end,
+                self._pcm_start + prepared.start,
+                self._pcm_start + prepared.end,
             )
         except Exception as err:  # noqa: BLE001 - never fail the command here
             self.note_reason(REASON_FAILED)
@@ -351,6 +357,7 @@ class EarlyDecoder:
         language: str,
         pause_cutter: PauseCutter | None,
         base_sample: int = 0,
+        lead_samples: int = 0,
         trim_head: bool = True,
         trim_tail: bool = True,
         section_start_seconds: float | None = None,
@@ -370,6 +377,7 @@ class EarlyDecoder:
             language=language,
             pause_cutter=pause_cutter,
             base_sample=base_sample,
+            lead_samples=lead_samples,
             trim_head=trim_head,
             trim_tail=trim_tail,
             section_start_seconds=section_start_seconds,
@@ -393,6 +401,7 @@ class EarlyDecoder:
         language: str,
         pause_cutter: PauseCutter | None,
         base_sample: int,
+        lead_samples: int = 0,
         trim_head: bool,
         trim_tail: bool,
         section_start_seconds: float | None,
@@ -411,6 +420,7 @@ class EarlyDecoder:
             language=language,
             pause_cutter=pause_cutter,
             base_sample=base_sample,
+            lead_samples=lead_samples,
             trim_head=trim_head,
             trim_tail=trim_tail,
             section_start_seconds=section_start_seconds,
@@ -431,6 +441,7 @@ class EarlyDecoder:
         language: str,
         pause_cutter: PauseCutter | None,
         base_sample: int = 0,
+        lead_samples: int = 0,
         trim_head: bool = True,
         trim_tail: bool = True,
         section_start_seconds: float | None = None,
@@ -455,6 +466,7 @@ class EarlyDecoder:
             language=language,
             pause_cutter=pause_cutter,
             base_sample=base_sample,
+            lead_samples=lead_samples,
             trim_head=trim_head,
             trim_tail=trim_tail,
             section_start_seconds=section_start_seconds,

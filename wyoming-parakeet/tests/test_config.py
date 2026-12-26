@@ -26,9 +26,9 @@ def _toml_version(path: Path) -> str:
 
 def test_version_agrees_across_config_module_and_pyproject() -> None:
     config = yaml.safe_load((_ROOT / "config.yaml").read_text())
-    assert config["version"] == "0.15.0"
-    assert __version__ == "0.15.0"
-    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.15.0"
+    assert config["version"] == "0.16.0"
+    assert __version__ == "0.16.0"
+    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.16.0"
 
 
 def test_config_option_order_schema_ports_and_watchdog() -> None:
@@ -46,6 +46,7 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
         "section_min_seconds",
         "section_pause_seconds",
         "section_soft_seconds",
+        "section_overlap_seconds",
         "resume_listening",
         "slow_client",
         "slow_client_seconds",
@@ -79,6 +80,8 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
     assert config["options"]["section_pause_seconds"] == 0.5
     assert config["schema"]["section_soft_seconds"] == "float(1,300)"
     assert config["options"]["section_soft_seconds"] == 8
+    assert config["schema"]["section_overlap_seconds"] == "float(0,3)"
+    assert config["options"]["section_overlap_seconds"] == 0
     assert list(config["options"]).index("section_decode") == (
         list(config["options"]).index("early_decode") + 1
     )
@@ -150,16 +153,19 @@ def test_run_script_passes_word_list_flags_and_config_path() -> None:
     assert 'opt section_min_seconds "4"' in run_sh
     assert 'opt section_pause_seconds "0.5"' in run_sh
     assert 'opt section_soft_seconds "8"' in run_sh
+    assert 'opt section_overlap_seconds "0"' in run_sh
     assert "--early-pause-seconds" in run_sh
     assert "--early-threshold" in run_sh
     assert "--section-min-seconds" in run_sh
     assert "--section-pause-seconds" in run_sh
     assert "--section-soft-seconds" in run_sh
+    assert "--section-overlap-seconds" in run_sh
     assert "early_pause_seconds=${EARLY_PAUSE_SECONDS}" in run_sh
     assert "early_threshold=${EARLY_THRESHOLD:-auto}" in run_sh
     assert "section_min_seconds=${SECTION_MIN_SECONDS}" in run_sh
     assert "section_pause_seconds=${SECTION_PAUSE_SECONDS}" in run_sh
     assert "section_soft_seconds=${SECTION_SOFT_SECONDS}" in run_sh
+    assert "section_overlap_seconds=${SECTION_OVERLAP_SECONDS}" in run_sh
 
 
 def test_run_script_passes_pause_options_and_auto_threshold(tmp_path: Path) -> None:
@@ -204,6 +210,7 @@ def test_run_script_passes_pause_options_and_auto_threshold(tmp_path: Path) -> N
     assert "section_min_seconds=4" in out
     assert "section_pause_seconds=0.5" in out
     assert "section_soft_seconds=8" in out
+    assert "section_overlap_seconds=0" in out
     assert value(args, "--early-pause-seconds") == "0.3"
     assert value(args, "--section-min-seconds") == "4"
     assert value(args, "--section-pause-seconds") == "0.5"
@@ -219,6 +226,7 @@ def test_run_script_passes_pause_options_and_auto_threshold(tmp_path: Path) -> N
             "section_min_seconds": 2.5,
             "section_pause_seconds": 0.8,
             "section_soft_seconds": 12,
+            "section_overlap_seconds": 0.5,
         }
     )
     assert "--early-decode" in args
@@ -233,6 +241,7 @@ def test_run_script_passes_pause_options_and_auto_threshold(tmp_path: Path) -> N
     assert "section_min_seconds=2.5" in out
     assert "section_pause_seconds=0.8" in out
     assert "section_soft_seconds=12" in out
+    assert "section_overlap_seconds=0.5" in out
 
 
 def test_no_unpinned_pip_upgrade_and_no_curl_in_dockerfile() -> None:

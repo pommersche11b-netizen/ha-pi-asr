@@ -44,6 +44,7 @@ from .early import (
     prepare_audio,
     silence_too_short,
 )
+from .join import join_overlapping
 from .models import get_variant, model_display_name, resolve_language
 from .pauses import PauseCutter
 from .protocols import StreamSession, Transcriber
@@ -65,6 +66,26 @@ _LOGGER = logging.getLogger(__name__)
 
 PROGRAM_NAME = "parakeet-onnx"
 PROGRAM_DESCRIPTION = "Parakeet / Canary / Cohere speech-to-text (sherpa-onnx)"
+
+
+def _join_overlaps(pieces: list[tuple[str, int]], rate: int) -> str:
+    """Join (text, lead_samples) pieces, dropping words repeated by the overlap."""
+    text = ""
+    previous_empty = False
+    for part, lead in pieces:
+        if not part:
+            previous_empty = True
+            continue
+        if not text:
+            text = part
+        elif lead > 0 and not previous_empty:
+            text = join_overlapping(text, part, lead / rate if rate else 0.0)
+        else:
+            text = f"{text} {part}"
+        previous_empty = False
+    return text
+
+
 _PROGRAM_URL = "https://github.com/k2-fsa/sherpa-onnx"
 
 
@@ -1175,6 +1196,23 @@ class ParakeetAsrHandler(AsyncEventHandler):
             speech_end_seconds,
         )
 
+    def _section_lead(
+        self, previous: EarlyAttempt | None, *, boundary: int | None = None
+    ) -> int:
+        """Samples of ``previous`` speech to repeat before ``boundary``."""
+        overlap = self._sections.overlap_seconds
+        rate = self._rate
+        if overlap <= 0 or previous is None or rate <= 0:
+            return 0
+        speech_end = previous.speech_end_seconds
+        if speech_end is None:
+            return 0
+        start = max(speech_end - overlap, previous.base_sample / rate, 0.0)
+        end = previous.section_end
+        if boundary is not None:
+            end = min(end, boundary)
+        return max(end - round(start * rate), 0)
+
     def _start_final_attempt(
         self,
         endpointer: Endpointer,
@@ -1192,13 +1230,16 @@ class ParakeetAsrHandler(AsyncEventHandler):
         if self._section_decode:
             boundary = min(self._section_boundary * frame, stop_bytes)
             base_sample = boundary // frame if frame else 0
-            pcm = bytes(self._pcm[boundary:stop_bytes])
+            previous = self._early_sections[-1] if self._early_sections else None
+            lead = self._section_lead(previous, boundary=base_sample)
+            pcm = bytes(self._pcm[(base_sample - lead) * frame : stop_bytes])
             trim_head = base_sample == 0
             section_start = (
                 speech_start_seconds if base_sample == 0 else base_sample / self._rate
             )
         else:
             base_sample = 0
+            lead = 0
             pcm = bytes(self._pcm[:stop_bytes])
             trim_head = True
             section_start = speech_start_seconds
@@ -1217,6 +1258,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             language=resolve_language(self._variant, self._requested_language),
             pause_cutter=self._pause_cutter,
             base_sample=base_sample,
+            lead_samples=lead,
             trim_head=trim_head,
             trim_tail=True,
             section_start_seconds=section_start,
@@ -1355,9 +1397,12 @@ class ParakeetAsrHandler(AsyncEventHandler):
         frame_bytes = self._width * self._channels
         if self._section_decode:
             boundary = self._section_boundary
-            pcm = bytes(self._pcm[boundary * frame_bytes :])
+            previous = self._early_sections[-1] if self._early_sections else None
+            lead = self._section_lead(previous, boundary=boundary)
+            pcm = bytes(self._pcm[(boundary - lead) * frame_bytes :])
         else:
             boundary = 0
+            lead = 0
             pcm = bytes(self._pcm)
         section_start = speech_start if boundary == 0 else boundary / self._rate
         attempt = early.start(
@@ -1371,6 +1416,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             language=resolve_language(self._variant, self._requested_language),
             pause_cutter=self._pause_cutter,
             base_sample=boundary if self._section_decode else 0,
+            lead_samples=lead,
             trim_head=not self._section_decode or boundary == 0,
             trim_tail=not self._section_decode,
             section_start_seconds=section_start,
@@ -1677,10 +1723,24 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 _LOGGER.exception("transcription failed; sending empty transcript")
                 return _Result("", "error")
 
-        section_text = " ".join(
-            section.result.text
+        pieces = [
+            (
+                section.result.text if section.result is not None else "",
+                section.lead_samples,
+            )
             for section in used
-            if section.result is not None and section.result.text
+        ]
+        section_text = _join_overlaps(pieces, rate)
+        previous_section = used[-1] if used else None
+        if early_result is not None and attempt is not None:
+            tail_lead = attempt.lead_samples
+        else:
+            tail_lead = self._section_lead(previous_section, boundary=boundary)
+        tail_start = boundary - tail_lead
+        last_section_empty = not bool(
+            previous_section is not None
+            and previous_section.result is not None
+            and previous_section.result.text
         )
         section_compute = sum(
             section.result.compute for section in used if section.result is not None
@@ -1709,7 +1769,9 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 section_compute=section_compute,
                 section_decoded=section_decoded,
                 section_count=len(used),
-                tail_start=boundary,
+                tail_start=tail_start,
+                tail_lead=tail_lead,
+                tail_previous_empty=last_section_empty,
                 trim_head=boundary == 0,
                 trim_tail=True,
                 has_tail=has_tail,
@@ -1901,6 +1963,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
         section_decoded: float = 0.0,
         section_count: int = 0,
         tail_start: int = 0,
+        tail_lead: int = 0,
+        tail_previous_empty: bool = False,
         trim_head: bool = True,
         trim_tail: bool = True,
         has_tail: bool = False,
@@ -1982,6 +2046,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 section_compute=section_compute,
                 section_count=section_count,
                 has_tail=tail_pending,
+                tail_lead=tail_lead,
+                tail_previous_empty=tail_previous_empty,
                 resumed_count=resumed_count,
                 early_final=early_final,
             )
@@ -2009,6 +2075,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
         section_compute: float = 0.0,
         section_count: int = 0,
         has_tail: bool = False,
+        tail_lead: int = 0,
+        tail_previous_empty: bool = False,
         resumed_count: int = 0,
         early_final: bool = False,
     ) -> tuple[str, str]:
@@ -2044,20 +2112,27 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 voice = f", voice enrolling {lock.enrolled_count + 1}/{lock.samples}"
 
         if section_count > 0:
-            parts = [section_text] if section_text else []
             decode = section_compute
+            right = ""
             if early is not None:
                 decode += early.compute
-                if early.text:
-                    parts.append(early.text)
+                right = early.text
             elif has_tail:
                 started = time.perf_counter()
                 audio = trimmed if trimmed is not None else samples
-                tail_text = self._transcriber.transcribe(audio, rate, language).strip()
+                right = self._transcriber.transcribe(audio, rate, language).strip()
                 decode += time.perf_counter() - started
-                if tail_text:
-                    parts.append(tail_text)
-            text = " ".join(parts)
+            if right:
+                if tail_lead > 0 and section_text and not tail_previous_empty:
+                    text = join_overlapping(
+                        section_text, right, tail_lead / rate if rate else 0.0
+                    )
+                elif section_text:
+                    text = f"{section_text} {right}"
+                else:
+                    text = right
+            else:
+                text = section_text
         elif early is not None:
             text = early.text
             decode = early.compute
