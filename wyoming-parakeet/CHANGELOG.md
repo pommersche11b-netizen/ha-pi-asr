@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.1
+
+- Speed overview of all models in the *Model* setting and in the documentation: decode times
+  measured again on one PC, plus the first real Pi 4 times for `tdt-int8` and
+  three Cohere files, and the memory of `cohere-nano-q3km` on a Pi 4. Older speed factors that did
+  not match are corrected: `parakeet-v3-int8` is about 3x `tdt-int8` (was 1.6x), `canary-int8`
+  5.5x (was 2.6x), `cohere-nano-int8` 2.5x (was 4x), `nemotron-int8` 9x (was 17x). On a PC the
+  small Cohere files are as fast as `cohere-nano-int8` or slightly faster.
+- Word lists cost much more on a Pi 4 than documented: `tdt-int8` took about 2.5 times as long
+  with them (the old "about 50 %" was measured on a PC). The setting, the Words page and the
+  documentation now say so.
+- The documentation shows what word lists do for `cohere-nano-q3km`: a small gain at no cost.
+  No other changes.
+
 ## 0.11.0
 
 - Three smaller Cohere GGUF variants: `cohere-nano-q3km`, `cohere-nano-q3ks` and

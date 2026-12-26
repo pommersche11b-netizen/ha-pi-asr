@@ -10,7 +10,7 @@ on the CPU through sherpa-onnx (and transcribe.cpp for the Cohere GGUF models) a
 |---|---|---|---|
 | `variant` | see [Models](#models) | `tdt-int8` | Which model to run. |
 | `clean_transcript` | bool | `true` | Only for the `cohere-nano` models (`cohere-nano-int8`, `cohere-nano-q4km`, `cohere-nano-q4ks`, `cohere-nano-q3km`, `cohere-nano-q3ks`, `cohere-nano-q2k`): leave out fillers such as "uh" (Cohere's *clean* mode). Off keeps them (*verbatim*). Repeated words stay either way. Other models ignore it. |
-| `word_lists` | bool | `true` | Names the model gets wrong (brands, people, rooms), edited under **Open Web UI** → **Words**; boosted while decoding and fixed in the transcript. Makes decoding slower: about 50 % with `tdt-int8`, 20-30 % with `parakeet-v3-int8` (PC, not measured on a Pi). See [Word lists](#word-lists). |
+| `word_lists` | bool | `true` | Names the model gets wrong (brands, people, rooms), edited under **Open Web UI** → **Words**; boosted while decoding and fixed in the transcript. Makes decoding slower: on a Pi 4 `tdt-int8` took about 2.5 times as long; on a PC about 50 % more, 20-30 % with `parakeet-v3-int8`. See [Word lists](#word-lists). |
 | `num_threads` | int 1–16 | `4` | CPU threads for the model (sherpa-onnx or transcribe.cpp). 4 is right for a Pi 4; lower it if Home Assistant gets starved. |
 | `max_seconds` | int 5–300 | `30` | Longest accepted utterance, counted in **audio** seconds. At 0.2x real time a 30 s cap is 150 s of wall time. When it is reached, what arrived is transcribed. |
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
@@ -32,15 +32,59 @@ on the CPU through sherpa-onnx (and transcribe.cpp for the Cohere GGUF models) a
 | `tdt-int8` | English | 108 MB | ~320 MB | **Default, recommended for a Pi 4.** Fastest with punctuation and capitals. |
 | `ctc-int8` | English | 104 MB | ~320 MB | A little faster, plainer output. |
 | `tdt-fp32`, `ctc-fp32` | English | ~450 MB | more | Full precision; rarely worth it on a Pi. |
-| `parakeet-v3-int8` | 25 European languages | 487 MB | ~920 MB | Detects the spoken language itself. About 1.6x slower than `tdt-int8`. |
-| `canary-int8` | English, German, Spanish, French | 154 MB | ~430 MB | Uses the Assist pipeline's language. About 2.6x slower than `tdt-int8`. |
-| `cohere-nano-int8` | 14 languages (see below) | 518 MB | ~610 MB | Cohere Transcribe 2.0 Nano, 8-bit. Uses the Assist pipeline's language. About 4x slower than `tdt-int8` on x86 (not yet measured on a Pi 4). |
-| `cohere-nano-q4km` | 14 languages (see below) | 335 MB | 403 MB | The same model as a 4-bit GGUF file, run by transcribe.cpp instead of sherpa-onnx. Less memory than `cohere-nano-int8`, not faster (see below). |
+| `parakeet-v3-int8` | 25 European languages | 487 MB | ~920 MB | Detects the spoken language itself. About 3x slower than `tdt-int8` on a PC. |
+| `canary-int8` | English, German, Spanish, French | 154 MB | ~430 MB | Uses the Assist pipeline's language. About 5.5x slower than `tdt-int8` on a PC. |
+| `cohere-nano-int8` | 14 languages (see below) | 518 MB | ~610 MB | Cohere Transcribe 2.0 Nano, 8-bit. Uses the Assist pipeline's language. About 2.5x slower than `tdt-int8` on a PC (not yet measured on a Pi 4). |
+| `cohere-nano-q4km` | 14 languages (see below) | 335 MB | 403 MB | The same model as a 4-bit GGUF file, run by transcribe.cpp instead of sherpa-onnx. Less memory than `cohere-nano-int8` (see below). |
 | `cohere-nano-q4ks` | 14 languages (see below) | 307 MB | 377 MB | The same model as a smaller 4-bit GGUF file (community conversion, calibrated on English only). Uses transcribe.cpp. |
 | `cohere-nano-q3km` | 14 languages (see below) | 279 MB | 350 MB | The same model as a 3-bit GGUF file (community conversion, calibrated on English only). Uses transcribe.cpp. |
 | `cohere-nano-q3ks` | 14 languages (see below) | 252 MB | 324 MB | The same model as a smaller 3-bit GGUF file (community conversion, calibrated on English only). Uses transcribe.cpp. |
-| `cohere-nano-q2k` | 14 languages (see below) | 224 MB | 298 MB | The same model as a 2-bit GGUF file, the smallest variant (community conversion, calibrated on English only). Slightly slower and slightly less accurate. Uses transcribe.cpp. |
-| `nemotron-int8` | English | 464 MB | ~950 MB | Streaming: transcribes while you speak. About 17x the compute of `tdt-int8`; **too slow for a Pi 4** (see below). |
+| `cohere-nano-q2k` | 14 languages (see below) | 224 MB | 298 MB | The same model as a 2-bit GGUF file, the smallest variant (community conversion, calibrated on English only). Slightly less accurate. Uses transcribe.cpp. |
+| `nemotron-int8` | English | 464 MB | ~950 MB | Streaming: transcribes while you speak. About 9x the compute of `tdt-int8`; **too slow for a Pi 4** (see below). |
+
+### Speed
+
+Decode time on a PC (server CPU, 4 threads, word lists off), median of repeated runs. Differences of
+0.02 to 0.03 s are noise.
+
+| `variant` | 4 s of audio | 12 s of audio | Compared with `tdt-int8` (4 s) |
+|---|---|---|---|
+| `ctc-fp32` | 0.04 s | 0.12 s | slightly faster |
+| `ctc-int8` | 0.05 s | 0.13 s | slightly faster |
+| `tdt-int8` (default) | 0.06 s | 0.17 s | – |
+| `tdt-fp32` | 0.07 s | 0.16 s | about the same |
+| `cohere-nano-q4km` | 0.13 s | 0.32 s | about 2x |
+| `cohere-nano-q4ks` | 0.14 s | 0.33 s | about 2.5x |
+| `cohere-nano-q2k` | 0.14 s | 0.35 s | about 2.5x |
+| `cohere-nano-q3ks` | 0.15 s | 0.37 s | about 2.5x |
+| `cohere-nano-int8` | 0.15 s | 0.41 s | about 2.5x |
+| `cohere-nano-q3km` | 0.17 s | 0.33 s | about 3x |
+| `parakeet-v3-int8` | 0.18 s | 0.45 s | about 3x |
+| `canary-int8` | 0.33 s | 1.1 s | about 5.5x |
+| `nemotron-int8` | 0.57 s | 1.6 s | about 9x, spread over the time you speak |
+
+Decode time on a real Raspberry Pi 4 (4 threads, median, from one user's log):
+
+| `variant` | Per second of audio | Commands |
+|---|---|---|
+| `tdt-int8`, word lists off | 0.27 s | 218 |
+| `tdt-int8`, word lists on | 0.70 s | 7 |
+| `cohere-nano-q3km` (word lists make no difference) | 0.92 s | 10 |
+| `cohere-nano-q4km` | 0.78 s | 1 |
+| `cohere-nano-q2k` | 0.75 s | 1 |
+
+So a 3.5 second command takes about 0.9 s with `tdt-int8` and word lists off. Rows with few
+commands are rough, and the Cohere time also depends on how many words are said. No other model
+has been timed on a Pi 4 yet. The PC
+factors are only a rough guide there, because the two CPUs differ: in Pi 4 emulation the Cohere
+GGUF files took about twice as long as `cohere-nano-int8`, while on the PC they are as fast or
+faster. The log line of every command shows your own numbers (`decode … ms`,
+`… ms per audio second`).
+
+Memory of `cohere-nano-q3km` as Home Assistant showed it on the same Pi 4 (4 GB), word lists off:
+1.4 % after a fresh start, 2.2 % after a 3 second command and 3.0 % after a 12 second one. On a PC
+it levelled off after about 20 commands. Home Assistant can also count files that Linux keeps
+cached, so the same settings can show a few percent more after another restart.
 
 Licence of each model (read it before the first download; the add-on's **Configuration** tab
 shows the same URLs as plain text under *Model*, which Home Assistant does not make
@@ -69,7 +113,7 @@ audio longer than 30 s is decoded in 30 s pieces. Text keeps punctuation and
 capitals. With `clean_transcript` on (the default) fillers such as "uh" are left out. The files are a community conversion for sherpa-onnx
 ([Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8](https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int8)) pinned
 to one commit and checked file by file against SHA-256 on download. On an x86 desktop it
-decodes 3.8 s of speech in about 0.2 s, about 4x the compute of `tdt-int8`; `tdt-int8` stays
+decodes 4 s of speech in about 0.15 s, about 2.5x the time of `tdt-int8`; `tdt-int8` stays
 the recommended Pi 4 default.
 
 **Which Cohere version?** `cohere-nano-int8` and the five GGUF variants (`cohere-nano-q4km`,
@@ -83,11 +127,10 @@ noise, so accuracy does not decide between them. Peak process memory on a PC wit
 command was about 610 MB for `cohere-nano-int8`, 403 MB for `cohere-nano-q4km`, 377 MB for
 `cohere-nano-q4ks`, 350 MB for `cohere-nano-q3km`, 324 MB for `cohere-nano-q3ks` and 298 MB
 for `cohere-nano-q2k`; with 30 seconds of speech the earlier measurements were 970, 600 and
-570 MB for int8, q4km and q4ks. The smaller files save memory, not time: on a PC the 4-bit
-files decode about as fast as int8. Emulating a Pi 4 CPU, the GGUF files took about twice as
+570 MB for int8, q4km and q4ks. On a PC the GGUF files decode as fast as
+int8 or slightly faster (see [Speed](#speed)). Emulating a Pi 4 CPU, they took about twice as
 long as int8; q3ks was slightly slower than q4km and q2k slower still, but nobody has timed
-them on a real Pi 4 yet, so only the relative speed is known. `cohere-nano-q2k` is the
-smallest, slightly slower and slightly less accurate. The GGUF files are downloaded as single
+them on a real Pi 4 yet. `cohere-nano-q2k` is the smallest and slightly less accurate. The GGUF files are downloaded as single
 files and run through transcribe.cpp (instead of sherpa-onnx); `cohere-nano-q4km` is the
 transcribe.cpp authors' own conversion, the other four a community conversion calibrated on
 English only. All are Apache-2.0. For a Pi 4, `cohere-nano-int8` is still the safer choice
@@ -287,8 +330,13 @@ Tips:
   `parakeet-v3-int8` 46 of 75 instead of 32 (German: 35 of 45 instead of 19), without more
   errors in 80 normal clips. `nemotron-int8` rose from 30 to 42, with slightly more errors in
   normal speech. Your microphone and room will differ.
-- Boosting makes decoding slower: about 50 % for `tdt-int8` (39 to 58 ms per command on a PC),
-  20-30 % for `parakeet-v3-int8`; a Pi has not been measured. If answers feel slow, switch
+- `cohere-nano-q3km` only gets the fixes afterwards. In the same kind of test the default lists
+  raised difficult names from 34 to 43 of 75 and fully right English commands from 295 to 309 of
+  348 (314 with **Home words, English**), mostly `Tim the lights` -> `Dim the lights`. Normal speech
+  did not change. The fixes take less than 0.1 ms per command on a PC and no measurable memory.
+- Boosting makes decoding slower: on a PC about 50 % for `tdt-int8` (39 to 58 ms per
+  command) and 20-30 % for `parakeet-v3-int8`. On a Pi 4 it costs far more: `tdt-int8` went from
+  about 270 to about 700 ms per second of audio (only 7 commands with lists on). If answers feel slow, switch
   `word_lists` off and restart.
 
 ## Command fixes

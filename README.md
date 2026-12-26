@@ -50,19 +50,20 @@ Spanish and French test clips all transcribed correctly:
 
 | Variant | Languages | Download | Peak RSS | Speed vs `tdt-int8` |
 |---|---|---|---|---|
-| `parakeet-v3-int8` | 25 European | 487 MB | ~920 MB | ~1.6x slower |
-| `canary-int8` | en, de, es, fr | 154 MB | ~430 MB | ~2.6x slower |
-| `cohere-nano-int8` | 14 languages | 518 MB | ~610 MB | ~4x slower; uses the pipeline language |
-| `cohere-nano-q4km` | 14 languages | 335 MB | 403 MB | 4-bit GGUF via transcribe.cpp, not faster than int8 (emulated Pi 4: about 2x int8) |
-| `cohere-nano-q4ks` | 14 languages | 307 MB | 377 MB | smaller 4-bit GGUF (community, English-calibrated), same speed picture |
-| `cohere-nano-q3km` | 14 languages | 279 MB | 350 MB | 3-bit GGUF (community, English-calibrated), same speed picture |
-| `cohere-nano-q3ks` | 14 languages | 252 MB | 324 MB | smaller 3-bit GGUF, slightly slower in emulation |
-| `cohere-nano-q2k` | 14 languages | 224 MB | 298 MB | 2-bit GGUF, smallest, slightly slower and slightly less accurate |
-| `nemotron-int8` | en, streaming | 464 MB | ~950 MB | ~17x compute; not for a Pi 4 |
+| `parakeet-v3-int8` | 25 European | 487 MB | ~920 MB | ~3x slower |
+| `canary-int8` | en, de, es, fr | 154 MB | ~430 MB | ~5.5x slower |
+| `cohere-nano-int8` | 14 languages | 518 MB | ~610 MB | ~2.5x slower; uses the pipeline language |
+| `cohere-nano-q4km` | 14 languages | 335 MB | 403 MB | ~2x slower; 4-bit GGUF via transcribe.cpp (emulated Pi 4: about 2x the time of int8) |
+| `cohere-nano-q4ks` | 14 languages | 307 MB | 377 MB | ~2.5x slower; smaller 4-bit GGUF (community, English-calibrated) |
+| `cohere-nano-q3km` | 14 languages | 279 MB | 350 MB | ~3x slower; 3-bit GGUF (community, English-calibrated) |
+| `cohere-nano-q3ks` | 14 languages | 252 MB | 324 MB | ~2.5x slower; smaller 3-bit GGUF |
+| `cohere-nano-q2k` | 14 languages | 224 MB | 298 MB | ~2.5x slower; 2-bit GGUF, smallest, slightly less accurate |
+| `nemotron-int8` | en, streaming | 464 MB | ~950 MB | ~9x compute; not for a Pi 4 |
 
-The smaller Cohere files save memory, not time; none was timed on a real Pi 4.
+Seconds per model are in [DOCS.md](wyoming-parakeet/DOCS.md#speed). On a real Pi 4, `tdt-int8` takes about
+0.9 s for a 3 to 4 second command without word lists; `cohere-nano-q3km` takes about 0.9 s per second of audio.
 
-Design targets for a Pi 4 (not measured here; run `scripts/bench.py` on the Pi): RSS < 500 MB,
+Design targets for a Pi 4 (run `scripts/bench.py` on the Pi): RSS < 500 MB,
 cold start < 15 s, RTF ≤ 0.35. `scripts/bench.py` produces the real numbers.
 
 ## Install as a Home Assistant add-on

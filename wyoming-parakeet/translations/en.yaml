@@ -5,12 +5,16 @@ configuration:
       tdt-int8 (default, recommended for a Pi 4): English. ctc-int8 / *-fp32: English. parakeet-v3-int8: 25 European languages
       (auto-detected, ~1 GB RAM). canary-int8: English, German, Spanish, French.
       nemotron-int8: English, streaming; too slow for a Pi 4. cohere-nano-int8: 14 languages
-      (Cohere Transcribe 2.0 Nano, ~0.6-0.7 GB RAM, about 4x slower than tdt-int8, uses the pipeline language).
+      (Cohere Transcribe 2.0 Nano, ~0.6-0.7 GB RAM, uses the pipeline language).
       cohere-nano-q4km / q4ks / q3km / q3ks / q2k: the same model as 4-, 3- or 2-bit GGUF files, less memory than cohere-nano-int8
-      (403, 377, 350, 324 and 298 MB instead of about 610 MB for a short command, measured on a PC), not faster
-      (emulated Pi 4: about twice int8's time, q3ks slightly slower and q2k slower still); q4km is the transcribe.cpp
-      authors' conversion, the others a community conversion calibrated on English only; q2k is the smallest, slightly
-      slower and slightly less accurate; none timed on a real Pi 4.
+      (403, 377, 350, 324 and 298 MB instead of about 610 MB for a short command, measured on a PC); q4km is the transcribe.cpp
+      authors' conversion, the others a community conversion calibrated on English only; q2k is the smallest and
+      slightly less accurate.
+      Speed, decode time for a 4-second command on a PC with 4 threads: ctc-* 0.05 s | tdt-* 0.06 s |
+      cohere-nano (all six) 0.13-0.17 s | parakeet-v3-int8 0.18 s | canary-int8 0.33 s |
+      nemotron-int8 0.57 s, but spread over the time you speak.
+      On a real Pi 4: tdt-int8 about 0.3 s per second of speech (about 0.7 s with word lists on),
+      cohere-nano-q3km about 0.9 s, q4km and q2k about 0.8 s (one command each). No other model has been timed there; the cohere-nano GGUF files took about twice as long as cohere-nano-int8 in Pi 4 emulation.
       Licences, to read before the first download: tdt-*, ctc-*, parakeet-v3-int8 and
       canary-int8 are CC-BY-4.0: https://creativecommons.org/licenses/by/4.0/legalcode |
       nemotron-int8 is under the NVIDIA Open Model License: https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/ |
@@ -88,9 +92,9 @@ configuration:
     description: >-
       Names the model gets wrong (brands, people, rooms). Open the Parakeet sidebar panel
       (or "Open Web UI") and choose Words to edit them. They are boosted while decoding and
-      fixed in the transcript. This makes recognition slower: about 50 % more decoding time with
-      tdt-int8 and 20-30 % with parakeet-v3-int8 (measured on a PC, not on a Pi). If answers feel
-      slow, switch it off; that also turns off the fixes for English commands.
+      fixed in the transcript. This makes recognition slower: on a Pi 4 tdt-int8 took
+      about 2.5 times as long (7 commands); on a PC it was about 50 % more, and 20-30 % with
+      parakeet-v3-int8. Cohere and Canary only get the fixes, which cost next to nothing. If answers feel slow, switch it off; that also turns off the fixes for English commands.
   debug_recordings:
     name: Keep recordings for troubleshooting
     description: >-
