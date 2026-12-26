@@ -26,13 +26,27 @@ from wyoming.vad import VoiceStarted, VoiceStopped
 from . import __version__
 from .audio import pcm_to_float32
 from .diag import ArrivalStats, Diagnosis, diagnose, loudest_frame_dbfs
+from .early import (
+    COVERAGE_TOLERANCE_SECONDS,
+    EarlyAttempt,
+    EarlyDecoder,
+    EarlyResult,
+    prepare_audio,
+)
 from .models import get_variant, model_display_name, resolve_language
 from .pauses import PauseCutter
 from .protocols import StreamSession, Transcriber
 from .recordings import Recorder
 from .status import DecodeSpeed
 from .trim import trim_silence
-from .vad import VAD_SAMPLE_RATE, Endpointer, VadPool, silence_for
+from .vad import (
+    EARLY_SILENCE_SECONDS,
+    VAD_SAMPLE_RATE,
+    Endpointer,
+    PauseWatcher,
+    VadPool,
+    silence_for,
+)
 from .voicelock import VoiceLock
 
 _LOGGER = logging.getLogger(__name__)
@@ -134,9 +148,11 @@ class ParakeetAsrHandler(AsyncEventHandler):
         slow_client_seconds: float | None = None,
         idle_seconds: float = IDLE_SECONDS,
         speed: DecodeSpeed | None = None,
+        early_decoder: EarlyDecoder | None = None,
     ) -> None:
         super().__init__(reader, writer)
         self._transcriber = transcriber
+        self._early_decoder = early_decoder
         self._max_seconds = max_seconds
         self._language = language
         self._variant = variant
@@ -164,6 +180,9 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._no_speech_seconds = no_speech_seconds
         self._silence_seconds: float | None = None
         self._endpointer: Endpointer | None = None
+        self._watcher: PauseWatcher | None = None
+        self._early_attempt: EarlyAttempt | None = None
+        self._early_starts = 0  # early attempts started in this command
         self._answered = False
         self._vad_carry = b""  # partial PCM frame left over from the last chunk
         self._clock_ms: int | None = None  # client timestamp of the first chunk
@@ -237,6 +256,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         if event.type == "transcribe":
             await self._abandon_voice()
             self._reset()
+            self._early_starts = 0
             data = event.data or {}
             self._requested_language = data.get("language")
             self._answered = False
@@ -253,6 +273,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             audio_start = AudioStart.from_event(event)
             await self._abandon_voice()
             self._reset()
+            self._early_starts = 0
             rate = audio_start.rate or 16000
             width = audio_start.width or 2
             channels = audio_start.channels or 1
@@ -439,6 +460,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         # is closed underneath us: the timers, then the answer tasks (which may
         # be mid-write), then anything the endpointer still holds.
         self._closed = True
+        self._cancel_early()
         self._cancel_timers()
         for task in list(self._tasks):
             task.cancel()
@@ -488,19 +510,29 @@ class ParakeetAsrHandler(AsyncEventHandler):
             self._schedule_save(result)
 
     async def _locked_thread(self, call, *args):
-        waited = self._lock.locked()
-        async with self._lock:
-            if self._closed:
-                raise asyncio.CancelledError
-            if waited and self._client_gone():
-                _LOGGER.debug("client disconnected while waiting to decode; dropping")
-                raise asyncio.CancelledError
-            task = asyncio.current_task()
-            self._running.add(task)
-            try:
-                return await asyncio.to_thread(call, *args)
-            finally:
-                self._running.discard(task)
+        early = self._early_decoder
+        if early is not None:
+            early.begin_wait()
+            early.preempt()
+        try:
+            waited = self._lock.locked()
+            async with self._lock:
+                if self._closed:
+                    raise asyncio.CancelledError
+                if waited and self._client_gone():
+                    _LOGGER.debug(
+                        "client disconnected while waiting to decode; dropping"
+                    )
+                    raise asyncio.CancelledError
+                task = asyncio.current_task()
+                self._running.add(task)
+                try:
+                    return await asyncio.to_thread(call, *args)
+                finally:
+                    self._running.discard(task)
+        finally:
+            if early is not None:
+                early.end_wait()
 
     def _client_gone(self) -> bool:
         """Best-effort check that a queued client already closed its socket."""
@@ -560,6 +592,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return
         self._answered = True
         self._cancel_timers()
+        if text is not None:
+            self._cancel_early()
         # Freeze before the first write or the decode: "in N s wall" must describe
         # how the audio arrived, not how long it then took to answer.
         self._arrival.freeze()
@@ -619,6 +653,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
     async def _abandon_voice(self) -> None:
         """Close an open voice-started when a new command replaces the stream."""
         endpointer = self._endpointer
+        self._cancel_early()
         self._cancel_timers()
         try:
             if endpointer is not None and endpointer.in_voice:
@@ -640,26 +675,52 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 self._width,
             )
             return
+        want_watcher = self._early_decoder is not None
         task = asyncio.ensure_future(
-            asyncio.to_thread(self._vad_pool.acquire, self._silence_seconds)
+            asyncio.to_thread(self._acquire_vad, self._silence_seconds, want_watcher)
         )
         try:
-            self._endpointer = await asyncio.shield(task)
+            self._endpointer, self._watcher = await asyncio.shield(task)
         except asyncio.CancelledError:
-            # The thread cannot be stopped; hand its detector back when it ends.
+            # The thread cannot be stopped; hand its detectors back when it ends.
             task.add_done_callback(self._discard_acquired)
             raise
+
+    def _acquire_vad(
+        self, silence_seconds: float | None, want_watcher: bool
+    ) -> tuple[Endpointer, PauseWatcher | None]:
+        endpointer = self._vad_pool.acquire(silence_seconds)
+        if not want_watcher:
+            return endpointer, None
+        try:
+            watcher = self._vad_pool.acquire_watcher()
+        except BaseException:
+            self._vad_pool.release(endpointer)
+            raise
+        return endpointer, watcher
 
     def _discard_acquired(self, task: asyncio.Future) -> None:
         if task.cancelled() or task.exception() is not None:
             return
         if self._vad_pool is not None:
-            self._vad_pool.release(task.result())
+            endpointer, watcher = task.result()
+            self._vad_pool.release(endpointer)
+            if watcher is not None:
+                self._vad_pool.release_watcher(watcher)
 
     def _release_vad(self) -> None:
         if self._endpointer is not None and self._vad_pool is not None:
             self._vad_pool.release(self._endpointer)
+        if self._watcher is not None and self._vad_pool is not None:
+            self._vad_pool.release_watcher(self._watcher)
         self._endpointer = None
+        self._watcher = None
+
+    def _cancel_early(self) -> None:
+        attempt = self._early_attempt
+        self._early_attempt = None
+        if attempt is not None and self._early_decoder is not None:
+            self._early_decoder.cancel(attempt)
 
     def _cancel_timers(self) -> None:
         self._cancel_delivery()
@@ -808,7 +869,22 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 samples,
             ).astype(np.float32)
 
-        for vad_event in endpointer.process(samples):
+        watch = []
+        watcher = self._watcher
+        if watcher is not None:
+            watch = watcher.process(samples)
+        vad_events = endpointer.process(samples)
+        stopped_now = any(event.kind == "stopped" for event in vad_events)
+        pending_pause: int | None = None
+        for pause_event in watch:
+            if pause_event.kind == "resumed":
+                self._cancel_early()
+                pending_pause = None
+            elif pause_event.kind == "paused":
+                pending_pause = pause_event.timestamp_ms
+        if pending_pause is not None and not stopped_now:
+            self._maybe_start_early(endpointer, pending_pause)
+        for vad_event in vad_events:
             stamp = self._stamp(vad_event.timestamp_ms)
             if vad_event.kind == "started":
                 _LOGGER.debug("voice started at %d ms", stamp)
@@ -837,6 +913,45 @@ class ParakeetAsrHandler(AsyncEventHandler):
 
     def _stamp(self, stream_ms: int) -> int:
         return (self._clock_ms or 0) + stream_ms
+
+    def _command_silence_seconds(self) -> float:
+        if self._silence_seconds is not None:
+            return self._silence_seconds
+        if self._vad_pool is not None:
+            return self._vad_pool.silence_seconds
+        return 0.0
+
+    def _maybe_start_early(self, endpointer: Endpointer, pause_ms: int) -> None:
+        early = self._early_decoder
+        if early is None or self._watcher is None:
+            return
+        if self._answered or self._closed or self._too_long or self._slow:
+            return
+        if not endpointer.heard_speech or self._early_starts >= 5:
+            return
+        if self._width not in (2, 4) or not self._have_format:
+            return
+        if self._command_silence_seconds() <= EARLY_SILENCE_SECONDS + 0.1:
+            return
+        speech_start = endpointer.speech_start_seconds
+        if speech_start is None:
+            return
+        pause_seconds = pause_ms / 1000.0
+        speech_end = max(pause_seconds - EARLY_SILENCE_SECONDS, 0.0)
+        attempt = early.start(
+            owner=self,
+            pcm=bytes(self._pcm),
+            rate=self._rate,
+            width=self._width,
+            channels=self._channels,
+            speech_start_seconds=speech_start,
+            speech_end_seconds=speech_end,
+            language=resolve_language(self._variant, self._requested_language),
+            pause_cutter=self._pause_cutter,
+        )
+        if attempt is not None:
+            self._early_attempt = attempt
+            self._early_starts += 1
 
     async def _feed_stream(self, audio: bytes, *, flush: bool = False) -> None:
         """Decode a streaming model while the user is still speaking."""
@@ -872,6 +987,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
         return time.perf_counter() - started
 
     def _reset(self) -> None:
+        self._cancel_early()
+        self._early_starts = 0
         self._cancel_timers()
         self._stream_id += 1  # invalidates any timer that fired for the old stream
         self._slow = False
@@ -894,8 +1011,10 @@ class ParakeetAsrHandler(AsyncEventHandler):
         heard_speech: bool = False,
     ) -> _Result:
         """Decode the buffered utterance, returning an empty result on failure."""
+        ended_at = time.perf_counter()
         if not self._pcm:
             _LOGGER.debug("audio-stop with empty audio; sending empty transcript")
+            self._cancel_early()
             self._reset()
             return _Result("", "empty")
 
@@ -907,6 +1026,11 @@ class ParakeetAsrHandler(AsyncEventHandler):
         rate, width, channels = self._rate, self._width, self._channels
         stream, streamed = self._stream, self._stream_seconds
         arrival = self._arrival
+        # Detach the attempt before _reset() cancels the handler's current one:
+        # this function decides whether it is used.
+        attempt = self._early_attempt
+        self._early_attempt = None
+        starts = self._early_starts
         # Cheap insurance when _finish is reached by a path that skipped the
         # freeze in _answer_locked.
         arrival.freeze()
@@ -918,6 +1042,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
             _LOGGER.error(
                 "cannot convert PCM (width=%s channels=%s): %s", width, channels, err
             )
+            if attempt is not None and self._early_decoder is not None:
+                self._early_decoder.cancel(attempt)
             return _Result("", "error")
 
         seconds = len(samples) / rate if rate else 0.0
@@ -927,6 +1053,20 @@ class ParakeetAsrHandler(AsyncEventHandler):
         speech_end = (
             speech_end_seconds * rate if speech_end_seconds is not None else None
         )
+        early_result: EarlyResult | None = None
+        early_saved = 0.0
+        if attempt is not None:
+            early_result, early_saved = await self._take_early(
+                attempt,
+                samples,
+                rate,
+                speech_start_seconds,
+                speech_end_seconds,
+                speech_start,
+                speech_end,
+                ended_at,
+            )
+        early_discarded = max(starts - (1 if early_result is not None else 0), 0)
         try:
             return await self._run_worker(
                 self._decode,
@@ -940,10 +1080,82 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 speech_start,
                 speech_end,
                 heard_speech,
+                early_result,
+                early_saved,
+                early_discarded,
             )
         except Exception:  # noqa: BLE001 - a decode failure must not kill the connection
             _LOGGER.exception("transcription failed; sending empty transcript")
             return _Result("", "error")
+
+    async def _take_early(
+        self,
+        attempt: EarlyAttempt,
+        samples: np.ndarray,
+        rate: int,
+        speech_start_seconds: float | None,
+        speech_end_seconds: float | None,
+        speech_start: float | None,
+        speech_end: float | None,
+        ended_at: float,
+    ) -> tuple[EarlyResult | None, float]:
+        """Commit and await the early attempt if it covers the normal range."""
+        early = self._early_decoder
+        assert early is not None
+
+        def discard() -> tuple[EarlyResult | None, float]:
+            early.cancel(attempt)
+            return None, 0.0
+
+        if speech_start_seconds is None or speech_end_seconds is None:
+            return discard()
+        if attempt.cancelled.is_set():
+            return discard()
+        if not (attempt.holds_lock or attempt.task.done()):
+            return discard()
+        if attempt.range is None and attempt.holds_lock and not attempt.task.done():
+            await attempt.wait_range_ready()
+        if attempt.cancelled.is_set():
+            return discard()
+        if not (attempt.holds_lock or attempt.task.done()):
+            return discard()
+        if attempt.range is None:
+            return discard()
+        if attempt.task.done() and attempt.result is None:
+            return discard()
+        try:
+            start, end = await asyncio.to_thread(
+                trim_silence, samples, rate, speech_start, speech_end
+            )
+        except Exception:  # noqa: BLE001 - fall back to the normal decode
+            _LOGGER.warning("could not check the early decode range", exc_info=True)
+            return discard()
+        if attempt.cancelled.is_set():
+            return discard()
+        if not (attempt.holds_lock or attempt.task.done()):
+            return discard()
+        if attempt.range is None:
+            return discard()
+        a_start, a_end = attempt.range
+        tolerance = COVERAGE_TOLERANCE_SECONDS * rate
+        if not (a_start <= start + tolerance and a_end >= end - tolerance):
+            return discard()
+        if attempt.task.done() and attempt.result is None:
+            return discard()
+        attempt.committed = True
+        if not attempt.task.done():
+            try:
+                await asyncio.shield(attempt.task)
+            except asyncio.CancelledError:
+                early.cancel(attempt)
+                raise
+        if attempt.cancelled.is_set() or attempt.result is None:
+            return None, 0.0
+        saved = min(
+            max(ended_at - (attempt.started_at or ended_at), 0.0),
+            attempt.result.compute,
+        )
+        return attempt.result, saved
 
     def _log_diagnosis(
         self, samples: np.ndarray, rate: int, arrival: ArrivalStats
@@ -967,6 +1179,9 @@ class ParakeetAsrHandler(AsyncEventHandler):
         speech_start: float | None = None,
         speech_end: float | None = None,
         heard_speech: bool = False,
+        early: EarlyResult | None = None,
+        early_saved: float = 0.0,
+        early_discarded: int = 0,
     ) -> _Result:
         """Diagnose, voice-lock check and decode, in a worker thread."""
         diagnosis = self._log_diagnosis(samples, rate, arrival or ArrivalStats())
@@ -981,17 +1196,16 @@ class ParakeetAsrHandler(AsyncEventHandler):
 
         trimmed: np.ndarray | None = None
         decoded_seconds: float | None = None
-        if stream is None and speech_start is not None and speech_end is not None:
-            start, end = trim_silence(samples, rate, speech_start, speech_end)
-            if start > 0 or end < len(samples):
-                trimmed = samples[start:end]
-                decoded_seconds = len(trimmed) / rate if rate else 0.0
-        if stream is None and self._pause_cutter is not None:
-            source = trimmed if trimmed is not None else samples
-            cut = self._pause_cutter.cut(source, rate)
-            if cut is not source:
-                trimmed = cut
-                decoded_seconds = len(trimmed) / rate if rate else 0.0
+        if stream is None:
+            if early is not None:
+                decoded_seconds = early.decoded
+            else:
+                prepared = prepare_audio(
+                    samples, rate, speech_start, speech_end, self._pause_cutter
+                )
+                if prepared.audio is not samples:
+                    trimmed = prepared.audio
+                    decoded_seconds = len(trimmed) / rate if rate else 0.0
 
         try:
             text, outcome = self._recognise(
@@ -1004,6 +1218,9 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 arrival,
                 trimmed,
                 decoded_seconds,
+                early,
+                early_saved,
+                early_discarded,
             )
         except Exception:  # noqa: BLE001 - keep the diagnosis and record the failure
             _LOGGER.exception("transcription failed; sending empty transcript")
@@ -1021,6 +1238,9 @@ class ParakeetAsrHandler(AsyncEventHandler):
         arrival: ArrivalStats | None = None,
         trimmed: np.ndarray | None = None,
         decoded_seconds: float | None = None,
+        early: EarlyResult | None = None,
+        early_saved: float = 0.0,
+        early_discarded: int = 0,
     ) -> tuple[str, str]:
         """Voice-lock check plus decode; returns (text, outcome)."""
         lock = self._voice_lock
@@ -1053,13 +1273,17 @@ class ParakeetAsrHandler(AsyncEventHandler):
             else:
                 voice = f", voice enrolling {lock.enrolled_count + 1}/{lock.samples}"
 
-        started = time.perf_counter()
-        if stream is not None:
-            text = stream.finish()
+        if early is not None:
+            text = early.text
+            decode = early.compute
         else:
-            audio = trimmed if trimmed is not None else samples
-            text = self._transcriber.transcribe(audio, rate, language).strip()
-        decode = time.perf_counter() - started
+            started = time.perf_counter()
+            if stream is not None:
+                text = stream.finish()
+            else:
+                audio = trimmed if trimmed is not None else samples
+                text = self._transcriber.transcribe(audio, rate, language).strip()
+            decode = time.perf_counter() - started
 
         timing = f"decode {decode * 1000:.0f} ms"
         if stream is not None:
@@ -1067,6 +1291,10 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 f"decode {decode * 1000:.0f} ms after speech "
                 f"+ {streamed * 1000:.0f} ms while speaking"
             )
+        if early is not None:
+            timing += f", started early, saved {early_saved * 1000:.0f} ms"
+        if early_discarded > 0:
+            timing += f", {early_discarded} early start(s) discarded"
         if decoded_seconds is not None:
             timing += f", decoded {decoded_seconds:.1f}s"
         words = getattr(self._transcriber, "word_state", "word lists off")

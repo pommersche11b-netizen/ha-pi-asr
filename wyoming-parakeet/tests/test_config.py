@@ -21,9 +21,9 @@ def _toml_version(path: Path) -> str:
 
 def test_version_agrees_across_config_module_and_pyproject() -> None:
     config = yaml.safe_load((_ROOT / "config.yaml").read_text())
-    assert config["version"] == "0.11.1"
-    assert __version__ == "0.11.1"
-    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.11.1"
+    assert config["version"] == "0.12.0"
+    assert __version__ == "0.12.0"
+    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.12.0"
 
 
 def test_config_option_order_schema_ports_and_watchdog() -> None:
@@ -35,6 +35,7 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
         "vad",
         "vad_silence_seconds",
         "vad_threshold",
+        "early_decode",
         "slow_client",
         "slow_client_seconds",
         "voice_lock",
@@ -51,6 +52,8 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
     assert config["schema"]["max_seconds"] == "int(5,300)"
     assert config["schema"]["word_lists"] == "bool"
     assert config["options"]["word_lists"] is True
+    assert config["schema"]["early_decode"] == "bool"
+    assert config["options"]["early_decode"] is False
     assert config["ports"] == {"10300/tcp": 10300}
     assert config["ports_description"]["10300/tcp"]
     assert config["watchdog"] == "http://[HOST]:[PORT:8099]/health"
@@ -104,6 +107,10 @@ def test_run_script_passes_word_list_flags_and_config_path() -> None:
     assert "--no-word-lists" in run_sh
     assert "--words-file /data/words.json" in run_sh
     assert 'opt word_lists "true"' in run_sh
+    assert "--early-decode" in run_sh
+    assert "--no-early-decode" in run_sh
+    assert 'opt early_decode "false"' in run_sh
+    assert "early_decode=${EARLY_DECODE}" in run_sh
 
 
 def test_no_unpinned_pip_upgrade_and_no_curl_in_dockerfile() -> None:

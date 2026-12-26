@@ -17,6 +17,7 @@ from wyoming.server import AsyncTcpServer
 
 from . import __version__
 from .discovery import announce
+from .early import EarlyDecoder
 from .handler import ParakeetAsrHandler
 from .pauses import MAX_PAUSE_SECONDS, PauseCutter
 from .protocols import Transcriber
@@ -91,6 +92,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=SPEECH_THRESHOLD,
         help="how sure Silero must be that a window is speech, 0.05-0.95 (with --vad)",
+    )
+    parser.add_argument(
+        "--early-decode",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "start decoding at the first short pause and keep the result if the "
+            "command ends there (needs --vad and a transcribe.cpp model)"
+        ),
     )
     parser.add_argument(
         "--clean-transcript",
@@ -243,12 +253,14 @@ async def serve(
     slow_client: bool = False,
     slow_client_seconds: float = 3.0,
     status: Status | None = None,
+    early_decode: bool = False,
 ) -> None:
     host, port = _split_uri(uri)
     if status is None:
         status = Status(version=version, variant=variant, vad=_vad_state(vad_pool))
         status.set_phase("ready")
     lock = lock if lock is not None else asyncio.Lock()
+    early_decoder = EarlyDecoder(transcriber, lock) if early_decode else None
     handler_factory = functools.partial(
         ParakeetAsrHandler,
         transcriber=transcriber,
@@ -263,6 +275,7 @@ async def serve(
         slow_client=slow_client,
         slow_client_seconds=slow_client_seconds,
         speed=DecodeSpeed(),
+        early_decoder=early_decoder,
     )
     server = AsyncTcpServer(host=host, port=port)
     _LOGGER.info(
@@ -469,6 +482,37 @@ def main(argv: list[str] | None = None) -> int:
         _LOGGER.exception("failed to prepare %s recognizer", args.variant)
         return 1
 
+    early_decode = args.early_decode
+    if early_decode:
+        reasons = []
+        if not args.vad:
+            reasons.append("--vad is off (enable voice activity detection)")
+        if not callable(getattr(transcriber, "cancel", None)):
+            reasons.append(
+                f"{args.variant} cannot cancel a running decode "
+                "(use cohere-nano-q4km, -q4ks, -q3km, -q3ks or -q2k)"
+            )
+        if args.vad_silence_seconds <= 0.4:
+            reasons.append(
+                f"--vad-silence-seconds is {args.vad_silence_seconds:g} "
+                "(raise it above 0.4)"
+            )
+        if reasons:
+            _LOGGER.warning(
+                "--early-decode has no effect: %s; leaving early decode off",
+                "; ".join(reasons),
+            )
+            early_decode = False
+        else:
+            from .vad import EARLY_SILENCE_SECONDS
+
+            saved = args.vad_silence_seconds - EARLY_SILENCE_SECONDS
+            _LOGGER.info(
+                "early decode: on (starts after %g s of silence, up to %g s sooner)",
+                EARLY_SILENCE_SECONDS,
+                saved,
+            )
+
     try:
         warm_up(transcriber)
     except Exception:  # noqa: BLE001 - a failed warm-up is not fatal
@@ -513,6 +557,7 @@ def main(argv: list[str] | None = None) -> int:
                 slow_client=args.slow_client,
                 slow_client_seconds=args.slow_client_seconds,
                 status=status,
+                early_decode=early_decode,
             )
         )
     except KeyboardInterrupt:

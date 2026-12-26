@@ -29,6 +29,11 @@ class Transcriber(Protocol):
         """Return the transcript for ``samples``; empty string if there is none."""
         ...
 
+    # Optional capability: a transcriber that also has a callable ``cancel()``
+    # (currently only the transcribe.cpp GGUF models) supports early decode.
+    # ``cancel()`` is safe to call from another thread while ``transcribe()``
+    # runs, and makes that call raise ``transcribe_cpp.errors.Aborted``.
+
 
 class StreamSession(Protocol):
     """An utterance decoded while it arrives (streaming models only).

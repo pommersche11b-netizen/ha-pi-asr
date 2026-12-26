@@ -35,6 +35,7 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere manylinux wheels f
   recorder (`debug_recordings`) that you browse and play in the Home Assistant sidebar panel
   (including iOS Safari). The same page shows the startup/service status.
 - Serialises decodes behind one lock so two satellites cannot thrash four Pi cores.
+- Optional early decode (`early_decode`, off by default, with `vad` and a small `cohere-nano` GGUF model): starts decoding at the first 0.3 s pause and saves up to `vad_silence_seconds - 0.3` s per command; see [DOCS.md](wyoming-parakeet/DOCS.md#early-decode).
 
 ## Performance
 

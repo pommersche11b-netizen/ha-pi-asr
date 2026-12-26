@@ -33,6 +33,8 @@ VAD_SHA256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
 DEFAULT_SILENCE_SECONDS = 0.7
 MIN_SPEECH_SECONDS = 0.25
 SPEECH_THRESHOLD = 0.5
+#: A short silence that starts an early decode (see early.py).
+EARLY_SILENCE_SECONDS = 0.3
 
 #: Home Assistant's own seconds-of-silence for the per-satellite
 #: "finished speaking detection" levels (assist_pipeline/vad.py).  "default"
@@ -201,6 +203,55 @@ class Endpointer:
         return samples * 1000 // VAD_SAMPLE_RATE
 
 
+class PauseWatcher:
+    """Report pauses and resumed speech in a 16 kHz stream.
+
+    Unlike :class:`Endpointer` it never stops: every speech -> silence and
+    silence -> speech transition is reported, with the stream position in ms at
+    the end of the window that caused it.
+    """
+
+    def __init__(self, detector) -> None:
+        self._detector = detector
+        self.reset()
+
+    def reset(self) -> None:
+        self._detector.reset()
+        self._pending = np.zeros(0, dtype=np.float32)
+        self._samples = 0
+        self._speaking = False
+        self._paused = False
+
+    def process(self, samples: np.ndarray) -> list[VadEvent]:
+        if samples.size == 0:
+            return []
+        buffer = np.concatenate((self._pending, samples.astype(np.float32)))
+        events: list[VadEvent] = []
+        offset = 0
+        while offset + WINDOW <= buffer.size:
+            self._detector.accept_waveform(buffer[offset : offset + WINDOW])
+            offset += WINDOW
+            self._samples += WINDOW
+            speaking = bool(self._detector.is_speech_detected())
+            while not self._detector.empty():
+                self._detector.pop()
+            if speaking and not self._speaking:
+                if self._paused:
+                    events.append(VadEvent("resumed", self._ms(self._samples)))
+                self._paused = False
+                self._speaking = True
+            elif not speaking and self._speaking:
+                events.append(VadEvent("paused", self._ms(self._samples)))
+                self._speaking = False
+                self._paused = True
+        self._pending = buffer[offset:].copy()
+        return events
+
+    @staticmethod
+    def _ms(samples: int) -> int:
+        return samples * 1000 // VAD_SAMPLE_RATE
+
+
 class VadPool:
     """Reuse Silero detectors across requests; building one costs ~0.1-0.4 s."""
 
@@ -222,9 +273,10 @@ class VadPool:
         # silence; keep it beyond the handler's own max_seconds cap.
         self._max_speech = max_speech_seconds + 5.0
         self._idle: dict[float, list[Endpointer]] = {}
+        self._idle_watchers: list[PauseWatcher] = []
         self._mutex = threading.Lock()
 
-    def _build(self, silence_seconds: float) -> Endpointer:
+    def _make_detector(self, silence_seconds: float):
         import sherpa_onnx
 
         config = sherpa_onnx.VadModelConfig()
@@ -235,10 +287,15 @@ class VadPool:
         config.silero_vad.max_speech_duration = self._max_speech
         config.sample_rate = VAD_SAMPLE_RATE
         config.num_threads = 1
-        detector = sherpa_onnx.VoiceActivityDetector(
+        return sherpa_onnx.VoiceActivityDetector(
             config, buffer_size_in_seconds=self._max_speech + 5.0
         )
-        return Endpointer(detector, silence_seconds)
+
+    def _build(self, silence_seconds: float) -> Endpointer:
+        return Endpointer(self._make_detector(silence_seconds), silence_seconds)
+
+    def _build_watcher(self) -> PauseWatcher:
+        return PauseWatcher(self._make_detector(EARLY_SILENCE_SECONDS))
 
     def acquire(self, silence_seconds: float | None = None) -> Endpointer:
         silence = round(silence_seconds or self.silence_seconds, 3)
@@ -255,3 +312,16 @@ class VadPool:
             idle = self._idle.setdefault(endpointer.silence_seconds, [])
             if len(idle) < self.MAX_IDLE:
                 idle.append(endpointer)
+
+    def acquire_watcher(self) -> PauseWatcher:
+        with self._mutex:
+            watcher = self._idle_watchers.pop() if self._idle_watchers else None
+        if watcher is None:
+            watcher = self._build_watcher()
+        watcher.reset()
+        return watcher
+
+    def release_watcher(self, watcher: PauseWatcher) -> None:
+        with self._mutex:
+            if len(self._idle_watchers) < self.MAX_IDLE:
+                self._idle_watchers.append(watcher)

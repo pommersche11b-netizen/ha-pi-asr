@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0
+
+- New option `early_decode` (off by default): with voice activity detection and one of the
+  small transcribe.cpp Cohere models (`cohere-nano-q4km`, `cohere-nano-q4ks`,
+  `cohere-nano-q3km`, `cohere-nano-q3ks`, `cohere-nano-q2k`), decoding starts at the first
+  pause of 0.3 s instead of waiting for `vad_silence_seconds`. If you talk on, the decode is
+  cancelled; if the command ends there, its result is used. Saves up to
+  `vad_silence_seconds - 0.3` s per command and costs extra CPU time whenever you pause
+  mid-sentence. The early text is used only if it covers all the speech the normal decode
+  would hear; accuracy does not change. With 1.0 s of silence
+  it gained about 0.6 s on a PC imitating a Pi 4; not yet measured on a real Pi 4.
+
 ## 0.11.1
 
 - Speed overview of all models in the *Model* setting and in the documentation: decode times

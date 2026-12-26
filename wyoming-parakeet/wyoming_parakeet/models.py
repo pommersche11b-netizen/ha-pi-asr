@@ -834,6 +834,10 @@ class GgufTranscriber:
     def word_state(self) -> str:
         return word_list_state(self._words)
 
+    def cancel(self) -> None:
+        """Abort the running decode; transcribe() raises ``Aborted``."""
+        self._session.cancel()
+
     def transcribe(
         self, samples: np.ndarray, rate: int, language: str | None = None
     ) -> str:

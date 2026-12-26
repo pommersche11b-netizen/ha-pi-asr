@@ -53,6 +53,16 @@ configuration:
       How sure Silero must be that someone is speaking (0.1–0.95); 0.5 is the default.
       Raise it (0.6–0.7) for noisy or hissy microphones that never seem to stop talking.
       Values above about 0.6 can miss soft words and cut commands off.
+  early_decode:
+    name: Start decoding at a short pause
+    description: >-
+      Start transcribing after 0.3 seconds of silence instead of waiting for
+      vad_silence_seconds, so a command is answered up to vad_silence_seconds minus
+      0.3 seconds sooner. Needs voice activity detection and one of the small Cohere
+      models (cohere-nano-q4km, cohere-nano-q4ks, cohere-nano-q3km, cohere-nano-q3ks,
+      cohere-nano-q2k). The result is used only if the command ends at that pause; if
+      you keep talking the decode is cancelled, which costs extra CPU time every time
+      you pause mid-sentence.
   slow_client:
     name: Slow client compatibility
     description: >-

@@ -54,6 +54,17 @@ configuration:
       Höher setzen (0,6–0,7) bei lauten oder rauschenden Mikrofonen, die nie aufhören
       zu sprechen. Werte über etwa 0,6 können leise Wörter verpassen und Befehle
       abschneiden.
+  early_decode:
+    name: Bei kurzer Pause mit dem Erkennen beginnen
+    description: >-
+      Nach 0,3 Sekunden Stille mit dem Transkribieren beginnen, statt auf
+      vad_silence_seconds zu warten; ein Befehl ist dann bis zu vad_silence_seconds
+      minus 0,3 Sekunden früher fertig. Setzt die Sprachaktivitätserkennung und eines
+      der kleinen Cohere-Modelle voraus (cohere-nano-q4km, cohere-nano-q4ks,
+      cohere-nano-q3km, cohere-nano-q3ks, cohere-nano-q2k). Das Ergebnis wird nur
+      verwendet, wenn der Befehl an dieser Pause endet; sprichst du weiter, wird die
+      Erkennung abgebrochen. Jede Pause mitten im Satz kostet dadurch zusätzliche
+      Rechenzeit.
   slow_client:
     name: Kompatibilität für langsame Geräte
     description: >-

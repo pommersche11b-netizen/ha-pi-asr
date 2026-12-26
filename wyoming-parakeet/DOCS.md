@@ -16,6 +16,7 @@ on the CPU through sherpa-onnx (and transcribe.cpp for the Cohere GGUF models) a
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
 | `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. Raise to about 1.0 if commands get cut off in pauses. |
 | `vad_threshold` | float 0.1–0.95 | `0.5` | With `vad` on: how sure Silero must be that someone is speaking. Raise it for a noisy or hissy microphone. Values above about 0.6 can miss soft words and cut commands off. |
+| `early_decode` | bool | `false` | With `vad` on and a `cohere-nano` GGUF model: start decoding at the first 0.3 s pause, saving up to `vad_silence_seconds - 0.3` s per command. See [Early decode](#early-decode). |
 | `slow_client` | bool | `false` | With `vad` on: enable fallback limits only for streams detected as slow. |
 | `slow_client_seconds` | int 1–120 | `3` | Only while a stream is slow: transcribe after this many received audio seconds or this many wall seconds without a chunk. Longer commands may be cut short. |
 | `voice_lock` | bool | `false` | Only transcribe your voice. See [Voice lock](#voice-lock). |
@@ -194,6 +195,10 @@ Either ends the command and transcribes what arrived. Detection takes time, so t
 can be exceeded before the stream is identified as slow; short streams might never be
 identified.
 
+These fallbacks are not silence detection and cannot speed up delivery. They can cut off a
+long command or one delayed by a network stall; increase the setting if that happens. The
+separate `max_seconds` safety cap still applies to every stream.
+
 **Silence trimming.** When the VAD detected a stop, the batch decode gets only the speech part
 with a short margin before and after it, so less audio has to be decoded. A soft word is kept
 even if it scored below the threshold, and at least one second is always decoded. The
@@ -213,10 +218,6 @@ sentence, raise `vad_silence_seconds` to about 1 to 1.2; the answer then comes t
 later. Defaults do not change: with `vad` on and the default 0.7 s, Cohere audio is not cut
 this way.
 
-These fallbacks are not silence detection and cannot speed up delivery. They can cut off a
-long command or one delayed by a network stall; increase the setting if that happens. The
-separate `max_seconds` safety cap still applies to every stream.
-
 The small Silero model (0.6 MB) is downloaded once into `/data/models`.
 
 After switching `vad` on or off, reload the Wyoming integration entry for `parakeet-onnx`
@@ -228,6 +229,29 @@ change.
 2026), Home Assistant did not tell satellites that speech had ended when the speech-to-text engine
 detected it. If your satellite keeps listening after the reply, update Home Assistant or set `vad`
 back to `false`.
+
+### Early decode
+
+`early_decode` (default `false`) starts transcribing at your first short pause (0.3 s) instead of
+after the full `vad_silence_seconds`. If you talk on, the early start is cancelled and thrown
+away. If the command ends there, its text is used, and the answer comes up to
+`vad_silence_seconds` minus 0.3 s sooner: up to 0.4 s with the default 0.7 s, up to 0.7 s with 1.0 s.
+A command that decodes faster than that saves only its decode time.
+
+- It needs `vad` and a small Cohere model: `cohere-nano-q4km`, `-q4ks`, `-q3km`, `-q3ks` or
+  `-q2k`. The other models cannot stop a decode once it runs. With any other setup the log
+  says why it stays off.
+- It does not change the accuracy. The same model runs, and the early text is used only if it
+  covers everything the normal decode would have heard; otherwise the command is decoded as usual.
+- Every pause in the middle of a sentence costs extra CPU time. After you talk on, the cancelled
+  decode can keep running for up to about 60 % of its time, because the first part of a Cohere
+  decode cannot be interrupted. A second satellite may have to wait for that too.
+- It is skipped when the silence is 0.4 s or shorter, as with *aggressive* on a satellite.
+- The transcript log shows `started early, saved 690 ms`, or `1 early start(s) discarded`.
+
+Not yet measured on a real Pi 4. On a PC with a workload imitating a Pi 4 (`cohere-nano-q3km`,
+1.0 s of silence), answers came about 0.6 s sooner on average, with the same text. The gain is a
+little below the `saved` figure in the log because voice detection and the early start share the CPU.
 
 ## Voice lock
 
