@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 from wyoming_parakeet import __version__
@@ -21,9 +26,9 @@ def _toml_version(path: Path) -> str:
 
 def test_version_agrees_across_config_module_and_pyproject() -> None:
     config = yaml.safe_load((_ROOT / "config.yaml").read_text())
-    assert config["version"] == "0.13.0"
-    assert __version__ == "0.13.0"
-    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.13.0"
+    assert config["version"] == "0.14.0"
+    assert __version__ == "0.14.0"
+    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.14.0"
 
 
 def test_config_option_order_schema_ports_and_watchdog() -> None:
@@ -37,6 +42,10 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
         "vad_threshold",
         "early_decode",
         "section_decode",
+        "early_pause_seconds",
+        "section_min_seconds",
+        "section_pause_seconds",
+        "section_soft_seconds",
         "slow_client",
         "slow_client_seconds",
         "voice_lock",
@@ -48,7 +57,9 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
         "debug_recordings",
         "log_level",
     ]
-    assert list(config["schema"]) == list(config["options"])
+    assert [key for key in config["schema"] if key != "early_threshold"] == list(
+        config["options"]
+    )
     assert config["schema"]["num_threads"] == "int(1,16)"
     assert config["schema"]["max_seconds"] == "int(5,300)"
     assert config["schema"]["word_lists"] == "bool"
@@ -57,6 +68,16 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
     assert config["options"]["early_decode"] is False
     assert config["schema"]["section_decode"] == "bool"
     assert config["options"]["section_decode"] is False
+    assert config["schema"]["early_pause_seconds"] == "float(0.2,3)"
+    assert config["options"]["early_pause_seconds"] == 0.3
+    assert config["schema"]["early_threshold"] == "float(0.1,0.95)?"
+    assert "early_threshold" not in config["options"]
+    assert config["schema"]["section_min_seconds"] == "float(1,60)"
+    assert config["options"]["section_min_seconds"] == 4
+    assert config["schema"]["section_pause_seconds"] == "float(0.2,5)"
+    assert config["options"]["section_pause_seconds"] == 0.5
+    assert config["schema"]["section_soft_seconds"] == "float(1,300)"
+    assert config["options"]["section_soft_seconds"] == 8
     assert list(config["options"]).index("section_decode") == (
         list(config["options"]).index("early_decode") + 1
     )
@@ -80,7 +101,9 @@ def test_translations_cover_every_option_and_stay_equal() -> None:
         for lang in ("en", "de")
     }
     assert set(translations["en"]) == set(translations["de"])
-    assert set(translations["en"]) == set(config["options"])
+    schema_keys = {key.rstrip("?") for key in config["schema"]}
+    assert set(translations["en"]) == schema_keys
+    assert set(config["options"]) | {"early_threshold"} == schema_keys
     for lang, entries in translations.items():
         for option, entry in entries.items():
             assert entry.get("name"), (lang, option)
@@ -121,6 +144,94 @@ def test_run_script_passes_word_list_flags_and_config_path() -> None:
     assert "--no-section-decode" in run_sh
     assert 'opt section_decode "false"' in run_sh
     assert "section_decode=${SECTION_DECODE}" in run_sh
+    assert 'opt early_pause_seconds "0.3"' in run_sh
+    assert 'opt early_threshold ""' in run_sh
+    assert 'opt section_min_seconds "4"' in run_sh
+    assert 'opt section_pause_seconds "0.5"' in run_sh
+    assert 'opt section_soft_seconds "8"' in run_sh
+    assert "--early-pause-seconds" in run_sh
+    assert "--early-threshold" in run_sh
+    assert "--section-min-seconds" in run_sh
+    assert "--section-pause-seconds" in run_sh
+    assert "--section-soft-seconds" in run_sh
+    assert "early_pause_seconds=${EARLY_PAUSE_SECONDS}" in run_sh
+    assert "early_threshold=${EARLY_THRESHOLD:-auto}" in run_sh
+    assert "section_min_seconds=${SECTION_MIN_SECONDS}" in run_sh
+    assert "section_pause_seconds=${SECTION_PAUSE_SECONDS}" in run_sh
+    assert "section_soft_seconds=${SECTION_SOFT_SECONDS}" in run_sh
+
+
+def test_run_script_passes_pause_options_and_auto_threshold(tmp_path: Path) -> None:
+    if shutil.which("jq") is None:
+        pytest.skip("jq is needed by run.sh")
+    options_path = tmp_path / "options.json"
+    text = (_ROOT / "run.sh").read_text()
+    text = text.replace(
+        "OPTIONS_FILE=/data/options.json", f"OPTIONS_FILE={options_path}"
+    )
+    text = text.replace("MODEL_DIR=/data/models", f"MODEL_DIR={tmp_path / 'models'}")
+    script = tmp_path / "run.sh"
+    script.write_text(text)
+    script.chmod(0o755)
+
+    stub = tmp_path / "bin" / "python3"
+    stub.parent.mkdir()
+    stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "${STUB_ARGS}"\n')
+    stub.chmod(0o755)
+
+    def run(options: dict[str, object] | None) -> tuple[list[str], str]:
+        if options is None:
+            options_path.unlink(missing_ok=True)
+        else:
+            options_path.write_text(json.dumps(options))
+        args_file = tmp_path / "args.txt"
+        env = dict(os.environ)
+        env["PATH"] = f"{stub.parent}:{env['PATH']}"
+        env["STUB_ARGS"] = str(args_file)
+        result = subprocess.run(
+            ["bash", str(script)], env=env, capture_output=True, text=True, check=True
+        )
+        return args_file.read_text().splitlines(), result.stdout
+
+    def value(args: list[str], flag: str) -> str:
+        return args[args.index(flag) + 1]
+
+    # Upgraded setups without the new keys get the 0.13.0 defaults.
+    args, out = run(None)
+    assert "early_threshold=auto" in out
+    assert "early_pause_seconds=0.3" in out
+    assert "section_min_seconds=4" in out
+    assert "section_pause_seconds=0.5" in out
+    assert "section_soft_seconds=8" in out
+    assert value(args, "--early-pause-seconds") == "0.3"
+    assert value(args, "--section-min-seconds") == "4"
+    assert value(args, "--section-pause-seconds") == "0.5"
+    assert value(args, "--section-soft-seconds") == "8"
+    assert "--early-threshold" not in args
+
+    args, out = run(
+        {
+            "early_decode": True,
+            "section_decode": True,
+            "early_pause_seconds": 0.5,
+            "early_threshold": 0.7,
+            "section_min_seconds": 2.5,
+            "section_pause_seconds": 0.8,
+            "section_soft_seconds": 12,
+        }
+    )
+    assert "--early-decode" in args
+    assert "--section-decode" in args
+    assert value(args, "--early-pause-seconds") == "0.5"
+    assert value(args, "--early-threshold") == "0.7"
+    assert value(args, "--section-min-seconds") == "2.5"
+    assert value(args, "--section-pause-seconds") == "0.8"
+    assert value(args, "--section-soft-seconds") == "12"
+    assert "early_pause_seconds=0.5" in out
+    assert "early_threshold=0.7" in out
+    assert "section_min_seconds=2.5" in out
+    assert "section_pause_seconds=0.8" in out
+    assert "section_soft_seconds=12" in out
 
 
 def test_no_unpinned_pip_upgrade_and_no_curl_in_dockerfile() -> None:

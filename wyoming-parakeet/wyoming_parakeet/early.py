@@ -42,6 +42,30 @@ SECTION_MIN_SECONDS = 4.0
 SECTION_PAUSE_SECONDS = 0.5
 SECTION_SOFT_SECONDS = 8.0
 
+#: Headroom the endpointer's silence needs over a pause length.
+PAUSE_MARGIN_SECONDS = 0.1
+#: Tolerance for comparing configured floats (0.7 vs 0.6 + 0.1).
+FLOAT_TOLERANCE = 1e-9
+
+
+def silence_too_short(silence_seconds: float, pause_seconds: float) -> bool:
+    """Whether ``silence_seconds`` leaves too little room over ``pause_seconds``."""
+    return silence_seconds <= pause_seconds + PAUSE_MARGIN_SECONDS + FLOAT_TOLERANCE
+
+
+@dataclass(frozen=True)
+class SectionSettings:
+    """Section decode thresholds in seconds."""
+
+    min_seconds: float = SECTION_MIN_SECONDS
+    pause_seconds: float = SECTION_PAUSE_SECONDS
+    soft_seconds: float = SECTION_SOFT_SECONDS
+
+    def effective_pause_seconds(self, early_pause_seconds: float) -> float:
+        """A pause is detected no earlier than the early pause it waits for."""
+        return max(self.pause_seconds, early_pause_seconds)
+
+
 #: Why an early start was discarded.  The first reason set on an attempt wins.
 REASON_TALKED_ON = "you talked on"
 REASON_TAIL_SPEECH = "sound after the pause may be speech"

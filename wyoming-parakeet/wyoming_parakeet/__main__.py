@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import functools
 import logging
+import math
 import signal
 import sys
 import threading
@@ -17,7 +18,16 @@ from wyoming.server import AsyncTcpServer
 
 from . import __version__
 from .discovery import announce
-from .early import EarlyDecoder
+from .early import (
+    FLOAT_TOLERANCE,
+    PAUSE_MARGIN_SECONDS,
+    SECTION_MIN_SECONDS,
+    SECTION_PAUSE_SECONDS,
+    SECTION_SOFT_SECONDS,
+    EarlyDecoder,
+    SectionSettings,
+    silence_too_short,
+)
 from .handler import ParakeetAsrHandler
 from .pauses import MAX_PAUSE_SECONDS, PauseCutter
 from .protocols import Transcriber
@@ -41,7 +51,7 @@ WARMUP_RATE = 16000
 
 def build_parser() -> argparse.ArgumentParser:
     from .models import DEFAULT_VARIANT, VARIANTS
-    from .vad import DEFAULT_SILENCE_SECONDS, SPEECH_THRESHOLD
+    from .vad import DEFAULT_SILENCE_SECONDS, EARLY_SILENCE_SECONDS, SPEECH_THRESHOLD
 
     parser = argparse.ArgumentParser(
         prog="wyoming_parakeet",
@@ -107,8 +117,45 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=False,
         help=(
-            "with --early-decode: keep pauses of 0.5 s or more with 4 s of speech "
-            "as finished sections and decode only the rest later"
+            "with --early-decode: keep pauses of section-pause-seconds or more "
+            "with section-min-seconds of speech as finished sections and decode "
+            "only the rest later"
+        ),
+    )
+    parser.add_argument(
+        "--early-pause-seconds",
+        type=_float_range(0.2, 3.0),
+        default=EARLY_SILENCE_SECONDS,
+        help="seconds of silence that start an early decode (with --early-decode)",
+    )
+    parser.add_argument(
+        "--early-threshold",
+        type=_float_range(0.1, 0.95),
+        default=None,
+        help=(
+            "Silero threshold for the early pause detector, 0.1-0.95 "
+            "(default: follow --vad-threshold)"
+        ),
+    )
+    parser.add_argument(
+        "--section-min-seconds",
+        type=_float_range(1.0, 60.0),
+        default=SECTION_MIN_SECONDS,
+        help="shortest speech before a pause keeps a section (with --section-decode)",
+    )
+    parser.add_argument(
+        "--section-pause-seconds",
+        type=_float_range(0.2, 5.0),
+        default=SECTION_PAUSE_SECONDS,
+        help="shortest pause that keeps a section (with --section-decode)",
+    )
+    parser.add_argument(
+        "--section-soft-seconds",
+        type=_float_range(1.0, 300.0),
+        default=SECTION_SOFT_SECONDS,
+        help=(
+            "section length from which any early pause keeps a section "
+            "(with --section-decode)"
         ),
     )
     parser.add_argument(
@@ -213,6 +260,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _float_range(low: float, high: float):
+    """Argparse type: a finite float inside ``[low, high]``."""
+
+    def parse(raw: str) -> float:
+        try:
+            value = float(raw)
+        except ValueError as err:
+            raise argparse.ArgumentTypeError(f"not a number: {raw!r}") from err
+        if not math.isfinite(value) or not low <= value <= high:
+            raise argparse.ArgumentTypeError(
+                f"must be between {low:g} and {high:g}, got {raw!r}"
+            )
+        return value
+
+    return parse
+
+
 def _split_uri(uri: str) -> tuple[str, int]:
     parsed = urlparse(uri)
     if parsed.scheme != "tcp" or not parsed.hostname:
@@ -264,6 +328,7 @@ async def serve(
     status: Status | None = None,
     early_decode: bool = False,
     section_decode: bool = False,
+    section_settings: SectionSettings | None = None,
 ) -> None:
     host, port = _split_uri(uri)
     if status is None:
@@ -287,6 +352,7 @@ async def serve(
         speed=DecodeSpeed(),
         early_decoder=early_decoder,
         section_decode=section_decode,
+        section_settings=section_settings,
     )
     server = AsyncTcpServer(host=host, port=port)
     _LOGGER.info(
@@ -465,6 +531,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.vad_silence_seconds,
                 max_speech_seconds=args.max_seconds,
                 threshold=args.vad_threshold,
+                early_pause_seconds=args.early_pause_seconds,
+                early_threshold=args.early_threshold,
             )
             vad_pool.release(vad_pool.acquire())  # build one now, not on first use
         if cuts_pauses and vad_model is not None:
@@ -503,10 +571,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"{args.variant} cannot cancel a running decode "
                 "(use cohere-nano-q4km, -q4ks, -q3km, -q3ks or -q2k)"
             )
-        if args.vad_silence_seconds <= 0.4:
+        if silence_too_short(args.vad_silence_seconds, args.early_pause_seconds):
             early_reasons.append(
                 f"--vad-silence-seconds is {args.vad_silence_seconds:g} "
-                "(raise it above 0.4)"
+                "(raise it above "
+                f"{args.early_pause_seconds + PAUSE_MARGIN_SECONDS:g})"
             )
         if early_reasons:
             _LOGGER.warning(
@@ -515,17 +584,28 @@ def main(argv: list[str] | None = None) -> int:
             )
             early_decode = False
         else:
-            from .vad import EARLY_SILENCE_SECONDS
-
-            saved = args.vad_silence_seconds - EARLY_SILENCE_SECONDS
+            saved = args.vad_silence_seconds - args.early_pause_seconds
+            if args.early_threshold is not None:
+                threshold = args.early_threshold
+                threshold_source = "early_threshold"
+            else:
+                threshold = args.vad_threshold
+                threshold_source = "vad_threshold"
             _LOGGER.info(
-                "early decode: on (starts after %g s of silence, up to %g s sooner)",
-                EARLY_SILENCE_SECONDS,
+                "early decode: on (starts after %g s of silence, up to %g s sooner); "
+                "threshold %g (%s)",
+                args.early_pause_seconds,
                 saved,
+                threshold,
+                threshold_source,
             )
 
-    from .early import SECTION_MIN_SECONDS, SECTION_PAUSE_SECONDS, SECTION_SOFT_SECONDS
-
+    section_settings = SectionSettings(
+        min_seconds=args.section_min_seconds,
+        pause_seconds=args.section_pause_seconds,
+        soft_seconds=args.section_soft_seconds,
+    )
+    section_pause = section_settings.effective_pause_seconds(args.early_pause_seconds)
     section_decode = args.section_decode
     if section_decode:
         reasons = []
@@ -536,10 +616,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 reasons.append("early decode is off")
-        if args.vad_silence_seconds <= 0.6:
+        if silence_too_short(args.vad_silence_seconds, section_pause):
             reasons.append(
                 f"--vad-silence-seconds is {args.vad_silence_seconds:g} "
-                "(raise it above 0.6)"
+                f"(raise it above {section_pause + PAUSE_MARGIN_SECONDS:g})"
             )
         if reasons:
             _LOGGER.warning(
@@ -548,13 +628,31 @@ def main(argv: list[str] | None = None) -> int:
             )
             section_decode = False
         else:
-            _LOGGER.info(
-                "section decode: on (keeps sections of at least %g s at pauses "
-                "of at least %g s; from %g s on at any short pause)",
-                SECTION_MIN_SECONDS,
-                SECTION_PAUSE_SECONDS,
-                SECTION_SOFT_SECONDS,
-            )
+            if args.section_pause_seconds < args.early_pause_seconds - FLOAT_TOLERANCE:
+                _LOGGER.info(
+                    "section decode: section pause of %g s is shorter than the "
+                    "early pause of %g s; the early pause is what counts",
+                    args.section_pause_seconds,
+                    args.early_pause_seconds,
+                )
+            if (
+                section_settings.soft_seconds
+                <= section_settings.min_seconds + FLOAT_TOLERANCE
+            ):
+                _LOGGER.info(
+                    "section decode: on (keeps sections of at least %g s at any "
+                    "early pause from %g s on)",
+                    section_settings.min_seconds,
+                    section_pause,
+                )
+            else:
+                _LOGGER.info(
+                    "section decode: on (keeps sections of at least %g s at pauses "
+                    "of at least %g s; from %g s on at any short pause)",
+                    section_settings.min_seconds,
+                    section_pause,
+                    section_settings.soft_seconds,
+                )
 
     try:
         warm_up(transcriber)
@@ -602,6 +700,7 @@ def main(argv: list[str] | None = None) -> int:
                 status=status,
                 early_decode=early_decode,
                 section_decode=section_decode,
+                section_settings=section_settings,
             )
         )
     except KeyboardInterrupt:

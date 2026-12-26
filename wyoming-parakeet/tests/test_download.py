@@ -575,7 +575,8 @@ def test_configuration_screen_links_every_licence() -> None:
     for lang in ("en", "de"):
         text = yaml.safe_load((root / "translations" / f"{lang}.yaml").read_text())
         options = text["configuration"]
-        assert set(options) == set(config["options"]), lang
+        schema_keys = {key.rstrip("?") for key in config["schema"]}
+        assert set(options) == schema_keys, lang
         assert all(o.get("name") for o in options.values()), lang
         description = options["variant"]["description"]
         for spec in models.VARIANTS.values():

@@ -16,6 +16,8 @@ from wyoming_parakeet import early as early_module
 from wyoming_parakeet.early import EarlyDecoder
 from wyoming_parakeet.handler import ParakeetAsrHandler
 from wyoming_parakeet.vad import (
+    EARLY_SILENCE_SECONDS,
+    SPEECH_THRESHOLD,
     Endpointer,
     PauseWatcher,
     VadPool,
@@ -65,9 +67,19 @@ class HoldDetector:
 
 class FakePool(VadPool):
     def __init__(
-        self, silence_seconds: float = 1.0, *, watcher_threshold: float = 0.02
+        self,
+        silence_seconds: float = 1.0,
+        *,
+        watcher_threshold: float = 0.02,
+        early_pause_seconds: float = EARLY_SILENCE_SECONDS,
+        early_threshold: float | None = None,
     ) -> None:
-        super().__init__(model="unused", silence_seconds=silence_seconds)
+        super().__init__(
+            model="unused",
+            silence_seconds=silence_seconds,
+            early_pause_seconds=early_pause_seconds,
+            early_threshold=early_threshold,
+        )
         self.watcher_acquires = 0
         self.watcher_releases = 0
         self.watcher_threshold = watcher_threshold
@@ -93,7 +105,8 @@ class FakePool(VadPool):
     def _build_watcher(self) -> PauseWatcher:
         return PauseWatcher(
             HoldDetector(
-                threshold=self.watcher_threshold, hold_windows=round(0.3 / 0.032)
+                threshold=self.watcher_threshold,
+                hold_windows=max(1, round(self.early_pause_seconds / 0.032)),
             )
         )
 
@@ -764,6 +777,104 @@ async def test_aggressive_sensitivity_makes_no_attempt() -> None:
     assert len(fake.calls) == 1
 
 
+async def test_custom_early_pause_starts_sooner_and_sets_speech_end() -> None:
+    fake = FakeEarlyTranscriber("early text")
+    pool = FakePool(silence_seconds=1.0, early_pause_seconds=0.2)
+    handler = _handler(fake, pool=pool, variant="cohere-nano-q3km")
+    await _begin(handler)
+    await _feed(handler, 3000, 10)
+    await _feed(handler, 0, 4)  # 0.256 s: enough for 0.2 s, not for 0.3 s
+    await _wait_until(lambda: bool(fake.calls))
+    assert len(handler._early_attempts) == 1
+    attempt = handler._early_attempts[0]
+    assert attempt.paused_ms is not None
+    assert attempt.speech_end_seconds == pytest.approx(attempt.paused_ms / 1000.0 - 0.2)
+
+    fake_default = FakeEarlyTranscriber("early text")
+    handler_default = _handler(
+        fake_default, pool=FakePool(silence_seconds=1.0), variant="cohere-nano-q3km"
+    )
+    await _begin(handler_default)
+    await _feed(handler_default, 3000, 10)
+    await _feed(handler_default, 0, 4)
+    assert handler_default._early_attempts == []
+    assert fake_default.calls == []
+
+
+async def test_per_command_silence_check_uses_early_pause() -> None:
+    fake = FakeEarlyTranscriber("early")
+    handler = _handler(
+        fake,
+        pool=FakePool(silence_seconds=0.4, early_pause_seconds=0.2),
+        variant="cohere-nano-q3km",
+    )
+    await _begin(handler)
+    await _feed(handler, 3000, 10)
+    await _feed(handler, 0, 4)
+    await _wait_until(lambda: bool(fake.calls))
+    assert len(handler._early_attempts) == 1
+
+    fake_blocked = FakeEarlyTranscriber("early")
+    handler_blocked = _handler(
+        fake_blocked,
+        pool=FakePool(silence_seconds=0.4, early_pause_seconds=0.3),
+        variant="cohere-nano-q3km",
+    )
+    await _begin(handler_blocked)
+    await _feed(handler_blocked, 3000, 10)
+    await _feed(handler_blocked, 0, 4)
+    assert handler_blocked._early_attempts == []
+    assert fake_blocked.calls == []
+
+
+def test_vad_pool_early_pause_and_threshold_defaults() -> None:
+    pool = FakePool(silence_seconds=1.0)
+    assert pool.early_pause_seconds == EARLY_SILENCE_SECONDS == 0.3
+    assert pool.threshold == SPEECH_THRESHOLD
+    assert pool.early_threshold == SPEECH_THRESHOLD
+
+    custom = FakePool(silence_seconds=1.0, early_pause_seconds=0.6, early_threshold=0.8)
+    assert custom.early_pause_seconds == 0.6
+    assert custom.threshold == SPEECH_THRESHOLD
+    assert custom.early_threshold == 0.8
+
+
+class RecordingPool(VadPool):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(model="unused", silence_seconds=0.7, **kwargs)
+        self.made: list[tuple[float, float | None, float | None]] = []
+
+    def _make_detector(
+        self,
+        silence_seconds: float,
+        *,
+        threshold: float | None = None,
+        min_speech_seconds: float | None = None,
+    ):
+        self.made.append((silence_seconds, threshold, min_speech_seconds))
+        return TailRecordingDetector()
+
+
+def test_vad_pool_watcher_uses_early_threshold_endpointer_keeps_vad_threshold() -> None:
+    pool = RecordingPool(threshold=0.5, early_pause_seconds=0.6, early_threshold=0.8)
+    pool.acquire()
+    pool.acquire_watcher()
+    # Endpointer keeps the main VAD threshold (None means pool.threshold).
+    assert pool.made[-2] == (0.7, None, None)
+    # The watcher uses the early pause and the early threshold.
+    assert pool.made[-1] == (0.6, 0.8, None)
+    # The tail check keeps its own sensitive threshold and 0.1 s silence.
+    pool.may_hold_speech(np.ones(1024, dtype=np.float32), 16000)
+    assert pool.made[-1] == (0.1, 0.2, 0.03)
+
+    following = RecordingPool(threshold=0.55, early_pause_seconds=0.25)
+    assert following.early_threshold == 0.55
+    following.acquire()
+    following.acquire_watcher()
+    assert following.made[-2] == (0.7, None, None)
+    assert following.made[-1] == (0.25, 0.55, None)
+
+
 async def test_voice_lock_rejection_logs_no_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1120,6 +1231,133 @@ def test_main_logs_active_early_decode(monkeypatch, caplog) -> None:
         "early decode: on (starts after 0.3 s of silence, up to 0.7 s sooner)"
         in caplog.text
     )
+    assert "threshold 0.5 (vad_threshold)" in caplog.text
+
+
+def test_main_warns_with_custom_early_pause_and_tolerance(monkeypatch, caplog) -> None:
+    class Model:
+        def cancel(self):
+            pass
+
+        def transcribe(self, *args, **kwargs):
+            return ""
+
+    monkeypatch.setattr(
+        "wyoming_parakeet.models.load_recognizer", lambda *a, **k: Model()
+    )
+    monkeypatch.setattr("wyoming_parakeet.download.ensure_model", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "wyoming_parakeet.vad.ensure_vad_model",
+        lambda *a, **k: "/m/silero_vad.onnx",
+    )
+
+    class DummyPool:
+        def __init__(self, *args, **kwargs) -> None:
+            self.silence_seconds = 0.7
+            self.threshold = 0.5
+
+        def acquire(self, silence_seconds=None):
+            return object()
+
+        def release(self, *args) -> None:
+            pass
+
+    monkeypatch.setattr(main_module, "VadPool", DummyPool)
+    monkeypatch.setattr(main_module, "warm_up", lambda trans: None)
+
+    async def fake_serve(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main_module, "serve", fake_serve)
+    cases = [
+        ("0.6", "0.5", "raise it above 0.6"),
+        # 0.8 <= 0.7 + 0.1 must count as too short despite float rounding.
+        ("0.8", "0.7", "raise it above 0.8"),
+    ]
+    for silence, early_pause, expected in cases:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert (
+                main_module.main(
+                    [
+                        "--model-dir",
+                        "/m",
+                        "--vad",
+                        "--early-decode",
+                        "--variant",
+                        "cohere-nano-q3km",
+                        "--vad-silence-seconds",
+                        silence,
+                        "--early-pause-seconds",
+                        early_pause,
+                    ]
+                )
+                == 0
+            )
+        assert "vad-silence-seconds" in caplog.text
+        assert expected in caplog.text
+        assert "early decode: on" not in caplog.text
+
+
+def test_main_logs_configured_early_pause_and_threshold(monkeypatch, caplog) -> None:
+    class Model:
+        def cancel(self):
+            pass
+
+        def transcribe(self, *args, **kwargs):
+            return ""
+
+    monkeypatch.setattr(
+        "wyoming_parakeet.models.load_recognizer", lambda *a, **k: Model()
+    )
+    monkeypatch.setattr("wyoming_parakeet.download.ensure_model", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "wyoming_parakeet.vad.ensure_vad_model",
+        lambda *a, **k: "/m/silero_vad.onnx",
+    )
+
+    class DummyPool:
+        def __init__(self, *args, **kwargs) -> None:
+            self.silence_seconds = 0.7
+            self.threshold = 0.5
+
+        def acquire(self, silence_seconds=None):
+            return object()
+
+        def release(self, *args) -> None:
+            pass
+
+    monkeypatch.setattr(main_module, "VadPool", DummyPool)
+    monkeypatch.setattr(main_module, "warm_up", lambda trans: None)
+
+    async def fake_serve(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(main_module, "serve", fake_serve)
+    with caplog.at_level(logging.INFO):
+        assert (
+            main_module.main(
+                [
+                    "--model-dir",
+                    "/m",
+                    "--vad",
+                    "--early-decode",
+                    "--variant",
+                    "cohere-nano-q3km",
+                    "--vad-silence-seconds",
+                    "2.0",
+                    "--early-pause-seconds",
+                    "0.5",
+                    "--early-threshold",
+                    "0.7",
+                ]
+            )
+            == 0
+        )
+    assert (
+        "early decode: on (starts after 0.5 s of silence, up to 1.5 s sooner); "
+        "threshold 0.7 (early_threshold)"
+    ) in caplog.text
 
 
 # --------------------------------------------- tail detector and summary

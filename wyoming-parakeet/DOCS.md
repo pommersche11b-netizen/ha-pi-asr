@@ -16,8 +16,13 @@ on the CPU through sherpa-onnx (and transcribe.cpp for the Cohere GGUF models) a
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
 | `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. Raise to about 1.0 if commands get cut off in pauses. |
 | `vad_threshold` | float 0.1–0.95 | `0.5` | With `vad` on: how sure Silero must be that someone is speaking. Raise it for a noisy or hissy microphone. Values above about 0.6 can miss soft words and cut commands off. |
-| `early_decode` | bool | `false` | With `vad` on and a `cohere-nano` GGUF model: start decoding at the first 0.3 s pause, saving up to `vad_silence_seconds - 0.3` s per command. See [Early decode](#early-decode). |
-| `section_decode` | bool | `false` | With `early_decode` on: keep pauses of at least 0.5 s after at least 4 s of speech as finished sections and decode only the rest later. See [Section decode](#section-decode). |
+| `early_decode` | bool | `false` | With `vad` on and a `cohere-nano` GGUF model: start decoding at the first `early_pause_seconds` pause (default 0.3 s), saving up to `vad_silence_seconds - early_pause_seconds` s per command. See [Early decode](#early-decode). |
+| `section_decode` | bool | `false` | With `early_decode` on: keep pauses of at least `section_pause_seconds` (default 0.5 s) after at least `section_min_seconds` (default 4 s) of speech as finished sections and decode only the rest later. See [Section decode](#section-decode). |
+| `early_pause_seconds` | float 0.2–3 | `0.3` | With `early_decode` on: seconds of silence that start the early decode. Lower starts sooner but throws away more starts; raise it for fewer wasted starts. |
+| `early_threshold` | float 0.1–0.95, empty = auto | unset (follows `vad_threshold`) | With `early_decode` on: Silero threshold of the early pause. Higher finds pauses in noise more easily but may treat soft words as a pause; the text stays safe (resumed speech is decoded, the tail check still runs). |
+| `section_min_seconds` | float 1–60 | `4` | With `section_decode` on: shortest speech before a pause keeps a section. Lower means shorter sections and more false full stops. |
+| `section_pause_seconds` | float 0.2–5 | `0.5` | With `section_decode` on: shortest pause that keeps a section. Lower makes the wait shorter but adds false full stops. |
+| `section_soft_seconds` | float 1–300 | `8` | With `section_decode` on: section length from which any early pause keeps a section. Lower finishes sections sooner but with less context. |
 | `slow_client` | bool | `false` | With `vad` on: enable fallback limits only for streams detected as slow. |
 | `slow_client_seconds` | int 1–120 | `3` | Only while a stream is slow: transcribe after this many received audio seconds or this many wall seconds without a chunk. Longer commands may be cut short. |
 | `voice_lock` | bool | `false` | Only transcribe your voice. See [Voice lock](#voice-lock). |
@@ -233,11 +238,12 @@ back to `false`.
 
 ### Early decode
 
-`early_decode` (default `false`) starts transcribing at your first short pause (0.3 s) instead of
-after the full `vad_silence_seconds`. If you talk on, the early start is cancelled and thrown
-away. If the command ends there, its text is used, and the answer comes up to
-`vad_silence_seconds` minus 0.3 s sooner: up to 0.4 s with the default 0.7 s, up to 0.7 s with 1.0 s.
-A command that decodes faster than that saves only its decode time.
+`early_decode` (default `false`) starts transcribing at your first short pause (`early_pause_seconds`,
+default 0.3 s) instead of after the full `vad_silence_seconds`. If you talk on, the early start is
+cancelled and thrown away. If the command ends there, its text is used, and the answer comes up to
+`vad_silence_seconds` minus `early_pause_seconds` sooner: up to 0.4 s with the defaults (0.7 s and
+0.3 s), up to 0.7 s with `vad_silence_seconds` 1.0. A command that decodes faster than that saves only
+its decode time.
 
 - It needs `vad` and a small Cohere model: `cohere-nano-q4km`, `-q4ks`, `-q3km`, `-q3ks` or
   `-q2k`. The other models cannot stop a decode once it runs. With any other setup the log
@@ -250,7 +256,8 @@ A command that decodes faster than that saves only its decode time.
 - Every pause in the middle of a sentence costs extra CPU time. After you talk on, the cancelled
   decode can keep running for up to about 60 % of its time, because the first part of a Cohere
   decode cannot be interrupted. A second satellite may have to wait for that too.
-- It is skipped when the silence is 0.4 s or shorter, as with *aggressive* on a satellite.
+- It is skipped when the silence is `early_pause_seconds` plus 0.1 s or shorter (0.4 s or shorter by
+  default), as with *aggressive* on a satellite.
 - The transcript log shows `started early, saved 690 ms`, or a discarded start with its reason:
   `1 early start discarded (you talked on)`, `3 early starts discarded (2x you talked on, sound
   after the pause may be speech)`. The reasons are `you talked on`, `sound after the pause may be
@@ -261,19 +268,35 @@ Not yet measured on a real Pi 4. On a PC with a workload imitating a Pi 4 (`cohe
 1.0 s of silence), answers came about 0.6 s sooner on average, with the same text. The gain is a
 little below the `saved` figure in the log because voice detection and the early start share the CPU.
 
+Tuning:
+
+- Lower `early_pause_seconds`: the early start happens sooner, but more of those starts are wasted
+  work when you pause mid-sentence.
+- Raise `early_pause_seconds`: fewer wasted starts, but a smaller head start. It must stay more than
+  0.1 s below `vad_silence_seconds`.
+- Raise `early_threshold`: pauses are found more easily in noise, but soft words may be taken for a
+  pause. The text stays safe: resumed speech is decoded, and the tail check still runs. Leave it
+  unset to follow `vad_threshold`.
+- Lower `early_threshold`: soft words count as speech, but pauses can be missed in a noisy room.
+
 ### Section decode
 
-`section_decode` (default `false`) extends `early_decode`. When you pause for at least 0.5 s
-after at least 4 s of speech, the early decode is kept as a finished section of the command
-instead of being thrown away, and only the audio after that pause is decoded later. This
-helps longer dictation: the text before the pause is already done while you keep talking.
-It needs `early_decode` on, a `cohere-nano` GGUF model and `vad_silence_seconds` above
-0.6 s. With `vad_silence_seconds` at 0.6 s or less the log says why it stays off.
+`section_decode` (default `false`) extends `early_decode`. When you pause for at least
+`section_pause_seconds` (default 0.5 s) after at least `section_min_seconds` (default 4 s) of speech,
+the early decode is kept as a finished section of the command instead of being thrown away, and only
+the audio after that pause is decoded later. This helps longer dictation: the text before the pause
+is already done while you keep talking. It needs `early_decode` on, a `cohere-nano` GGUF model and
+`vad_silence_seconds` above the effective section pause plus 0.1 s (above 0.6 s with the defaults).
+With a `vad_silence_seconds` at or below that, the log says why it stays off.
 
-- It only helps if you pause between 0.5 s and `vad_silence_seconds`. Once a section is 8 s
-  long, a pause of about 0.3 s is enough. Other short pauses are treated as before by
-  `early_decode`, and the pause that ends the command has to be longer
-  than `vad_silence_seconds`, so a setting of 1 s or more works best.
+- It only helps if you pause between the effective section pause and `vad_silence_seconds`. Once a
+  section is `section_soft_seconds` long (default 8 s), any early pause is enough. If
+  `section_pause_seconds` is lower than `early_pause_seconds`, the early pause is what counts: the
+  startup log says so instead of failing. If `section_soft_seconds` is at or below
+  `section_min_seconds`, any early pause ends a section from the minimum length on. The effective
+  section pause is the larger of `section_pause_seconds` and `early_pause_seconds`. Other short
+  pauses are treated as before by `early_decode`, and the pause that ends the command has to be
+  longer than `vad_silence_seconds`, so a setting of 1 s or more works best.
 - `max_seconds` (default 30) still ends the command.
 - Short commands that never reach a kept pause are unaffected.
 - A section boundary can put a full stop in the middle of a sentence. The model sees each
@@ -290,6 +313,15 @@ It needs `early_decode` on, a `cohere-nano` GGUF model and `vad_silence_seconds`
 Not yet measured on a real Pi 4. With decoding slowed to 0.8 s per second of audio on a PC and
 1 s of silence, 14 English dictations of two sentences were answered 6.3 s after the end on
 average instead of 15.7 s with `early_decode` alone.
+
+Tuning:
+
+- Lower `section_pause_seconds`, `section_min_seconds` or `section_soft_seconds`: sections finish
+  sooner and the wait at the end is shorter, but there are more false full stops and less context
+  for the model.
+- Raise them: fewer and longer sections, more context, but more is left to decode when you stop.
+- Raise `early_threshold`: pauses are found more easily in noise, but a section may then end inside a
+  softly spoken word. No audio is lost, but that word can come out wrong.
 
 ## Voice lock
 

@@ -36,14 +36,13 @@ from .early import (
     REASON_START_NOT_COVERED,
     REASON_TAIL_SPEECH,
     REASON_TALKED_ON,
-    SECTION_MIN_SECONDS,
-    SECTION_PAUSE_SECONDS,
-    SECTION_SOFT_SECONDS,
     TAIL_CHECK_SECONDS,
     EarlyAttempt,
     EarlyDecoder,
     EarlyResult,
+    SectionSettings,
     prepare_audio,
+    silence_too_short,
 )
 from .models import get_variant, model_display_name, resolve_language
 from .pauses import PauseCutter
@@ -190,12 +189,14 @@ class ParakeetAsrHandler(AsyncEventHandler):
         speed: DecodeSpeed | None = None,
         early_decoder: EarlyDecoder | None = None,
         section_decode: bool = False,
+        section_settings: SectionSettings | None = None,
     ) -> None:
         super().__init__(reader, writer)
         self._transcriber = transcriber
         self._early_decoder = early_decoder
         # Section decode extends early decode: keeps long early sections.
         self._section_decode = bool(section_decode and early_decoder is not None)
+        self._sections = section_settings or SectionSettings()
         self._max_seconds = max_seconds
         self._language = language
         self._variant = variant
@@ -979,6 +980,12 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return self._vad_pool.silence_seconds
         return 0.0
 
+    def _early_pause_seconds(self) -> float:
+        """Silence that starts an early decode; the pool builds the watcher."""
+        if self._vad_pool is not None:
+            return self._vad_pool.early_pause_seconds
+        return EARLY_SILENCE_SECONDS
+
     def _on_resumed(self, resumed_ms: int) -> None:
         attempt = self._early_attempt
         if attempt is None:
@@ -1002,17 +1009,20 @@ class ParakeetAsrHandler(AsyncEventHandler):
             or attempt.section_start_seconds is None
         ):
             return False
+        sections = self._sections
         length = attempt.speech_end_seconds - attempt.section_start_seconds
-        if length < SECTION_MIN_SECONDS - 1e-9:
+        if length < sections.min_seconds - 1e-9:
             return False
         onset_ms = resumed_ms - round(1000 * MIN_SPEECH_SECONDS)
         # The snapshot ends where its chunk did.  With large chunks that can be
         # after speech resumed, and cutting there would split a word.
         if attempt.section_end * 1000 > onset_ms * self._rate:
             return False
-        pause_ms = onset_ms - (attempt.paused_ms - round(1000 * EARLY_SILENCE_SECONDS))
-        if length < SECTION_SOFT_SECONDS - 1e-9 and pause_ms < round(
-            1000 * SECTION_PAUSE_SECONDS
+        early_pause = self._early_pause_seconds()
+        pause_ms = onset_ms - (attempt.paused_ms - round(1000 * early_pause))
+        pause_seconds = sections.effective_pause_seconds(early_pause)
+        if length < sections.soft_seconds - 1e-9 and pause_ms < round(
+            1000 * pause_seconds
         ):
             return False
         attempt.committed = True
@@ -1032,13 +1042,14 @@ class ParakeetAsrHandler(AsyncEventHandler):
             return
         if self._width not in (2, 4) or not self._have_format:
             return
-        if self._command_silence_seconds() <= EARLY_SILENCE_SECONDS + 0.1:
+        early_pause = self._early_pause_seconds()
+        if silence_too_short(self._command_silence_seconds(), early_pause):
             return
         speech_start = endpointer.speech_start_seconds
         if speech_start is None:
             return
         pause_seconds = pause_ms / 1000.0
-        speech_end = max(pause_seconds - EARLY_SILENCE_SECONDS, 0.0)
+        speech_end = max(pause_seconds - early_pause, 0.0)
         frame_bytes = self._width * self._channels
         if self._section_decode:
             boundary = self._section_boundary

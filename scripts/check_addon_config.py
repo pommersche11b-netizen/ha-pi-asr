@@ -126,8 +126,12 @@ def check(config_path: Path) -> list[str]:
 
     for key, rule in schema.items():
         rule_str = str(rule)
+        optional = rule_str.endswith("?")
+        if optional:
+            rule_str = rule_str[:-1]
         if key not in options:
-            errors.append(f"schema entry {key!r} has no default in options")
+            if not optional:
+                errors.append(f"schema entry {key!r} has no default in options")
             continue
         if rule_str.startswith("list("):
             allowed = rule_str[len("list(") : -1].split("|")

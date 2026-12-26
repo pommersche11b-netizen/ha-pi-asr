@@ -8,14 +8,17 @@ import threading
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from wyoming.audio import AudioChunk, AudioStart
 from wyoming.event import Event
 
 from wyoming_parakeet import __main__ as main_module
 from wyoming_parakeet.early import (
     SECTION_MIN_SECONDS,
+    SECTION_PAUSE_SECONDS,
     SECTION_SOFT_SECONDS,
     EarlyDecoder,
+    SectionSettings,
 )
 from wyoming_parakeet.handler import ParakeetAsrHandler
 from wyoming_parakeet.vad import (
@@ -70,10 +73,12 @@ class HoldDetector:
 class OnsetDetector(HoldDetector):
     """Watcher detector that also holds speech onset for the minimum speech."""
 
-    def __init__(self, threshold: float = 0.02) -> None:
-        super().__init__(
-            threshold, hold_windows=round(EARLY_SILENCE_SECONDS * RATE / WINDOW)
-        )
+    def __init__(
+        self,
+        threshold: float = 0.02,
+        hold_seconds: float = EARLY_SILENCE_SECONDS,
+    ) -> None:
+        super().__init__(threshold, hold_windows=round(hold_seconds * RATE / WINDOW))
         self.speech_hold = max(1, round(MIN_SPEECH_SECONDS * RATE / WINDOW))
 
     def reset(self) -> None:
@@ -102,9 +107,17 @@ class OnsetDetector(HoldDetector):
 
 class SectionPool(VadPool):
     def __init__(
-        self, silence_seconds: float = 1.0, *, threshold: float = 0.02
+        self,
+        silence_seconds: float = 1.0,
+        *,
+        threshold: float = 0.02,
+        early_pause_seconds: float = EARLY_SILENCE_SECONDS,
     ) -> None:
-        super().__init__(model="unused", silence_seconds=silence_seconds)
+        super().__init__(
+            model="unused",
+            silence_seconds=silence_seconds,
+            early_pause_seconds=early_pause_seconds,
+        )
         self.tail_calls: list[tuple[int, int]] = []
         self.threshold = threshold
 
@@ -120,7 +133,9 @@ class SectionPool(VadPool):
         )
 
     def _build_watcher(self) -> PauseWatcher:
-        return PauseWatcher(OnsetDetector(self.threshold))
+        return PauseWatcher(
+            OnsetDetector(self.threshold, hold_seconds=self.early_pause_seconds)
+        )
 
 
 class SectionTranscriber:
@@ -345,6 +360,94 @@ def test_keep_section_thresholds_and_rejections() -> None:
     assert keep(attempt(5.0, task=done), 700) is False
     handler._section_decode = False
     assert keep(attempt(5.0), 700) is False
+
+
+def test_section_settings_defaults_match_constants() -> None:
+    settings = SectionSettings()
+    assert settings.min_seconds == SECTION_MIN_SECONDS == 4.0
+    assert settings.pause_seconds == SECTION_PAUSE_SECONDS == 0.5
+    assert settings.soft_seconds == SECTION_SOFT_SECONDS == 8.0
+    assert settings.effective_pause_seconds(EARLY_SILENCE_SECONDS) == 0.5
+    assert settings.effective_pause_seconds(0.9) == 0.9
+
+
+def test_keep_section_uses_configured_thresholds_and_early_pause() -> None:
+    handler = _handler(
+        section=True,
+        pool=SectionPool(early_pause_seconds=0.2),
+        section_settings=SectionSettings(
+            min_seconds=2.0, pause_seconds=0.8, soft_seconds=10.0
+        ),
+    )
+    handler._rate = RATE
+
+    def attempt(length: float):
+        # The watcher reports a pause 0.2 s after the speech ended.
+        end = 1.0 + length
+        made = _fake_attempt(
+            speech_end=end,
+            section_start=1.0,
+            paused_ms=round(end * 1000) + 200,
+        )
+        made.section_end = int((end + 0.2) * RATE)
+        return made
+
+    def keep(made, pause_ms: int) -> bool:
+        handler._early_attempt = made
+        onset = round(made.speech_end_seconds * 1000) + pause_ms
+        return handler._keep_section(made, onset + 250)
+
+    assert keep(attempt(2.0 - 0.001), 900) is False
+    assert keep(attempt(2.0), 799) is False
+    assert keep(attempt(2.0), 800) is True
+    assert keep(attempt(10.0 - 0.001), 200) is False
+    assert keep(attempt(10.0), 200) is True
+
+
+def test_keep_section_soft_at_or_below_min_accepts_any_pause() -> None:
+    handler = _handler(
+        section=True,
+        section_settings=SectionSettings(
+            min_seconds=4.0, pause_seconds=2.0, soft_seconds=3.0
+        ),
+    )
+    handler._rate = RATE
+
+    def attempt(length: float):
+        end = 1.0 + length
+        return _fake_attempt(
+            speech_end=end,
+            section_start=1.0,
+            paused_ms=round(end * 1000) + 300,
+        )
+
+    def keep(made, pause_ms: int) -> bool:
+        handler._early_attempt = made
+        onset = round(made.speech_end_seconds * 1000) + pause_ms
+        return handler._keep_section(made, onset + 250)
+
+    assert keep(attempt(4.0 - 0.001), 300) is False
+    assert keep(attempt(4.0), 300) is True
+
+
+def test_keep_section_section_pause_below_early_pause_uses_early_pause() -> None:
+    handler = _handler(
+        section=True,
+        pool=SectionPool(early_pause_seconds=0.6),
+        section_settings=SectionSettings(
+            min_seconds=4.0, pause_seconds=0.3, soft_seconds=8.0
+        ),
+    )
+    handler._rate = RATE
+    end = 6.0
+    made = _fake_attempt(
+        speech_end=end, section_start=1.0, paused_ms=round(end * 1000) + 600
+    )
+    handler._early_attempt = made
+    onset = round(end * 1000) + 599
+    assert handler._keep_section(made, onset + 250) is False
+    onset = round(end * 1000) + 600
+    assert handler._keep_section(made, onset + 250) is True
 
 
 async def test_pause_and_resume_in_one_chunk_starts_no_attempt() -> None:
@@ -712,6 +815,83 @@ def test_cli_section_decode_flag_default_and_toggle() -> None:
     )
 
 
+def test_cli_pause_options_defaults_ranges_and_rejections() -> None:
+    parser = main_module.build_parser()
+    defaults = parser.parse_args(["--model-dir", "/m"])
+    assert defaults.early_pause_seconds == EARLY_SILENCE_SECONDS == 0.3
+    assert defaults.early_threshold is None
+    assert defaults.section_min_seconds == SECTION_MIN_SECONDS == 4.0
+    assert defaults.section_pause_seconds == SECTION_PAUSE_SECONDS == 0.5
+    assert defaults.section_soft_seconds == SECTION_SOFT_SECONDS == 8.0
+
+    low = parser.parse_args(
+        [
+            "--model-dir",
+            "/m",
+            "--early-pause-seconds",
+            "0.2",
+            "--early-threshold",
+            "0.1",
+            "--section-min-seconds",
+            "1",
+            "--section-pause-seconds",
+            "0.2",
+            "--section-soft-seconds",
+            "1",
+        ]
+    )
+    assert low.early_pause_seconds == 0.2
+    assert low.early_threshold == 0.1
+    assert low.section_min_seconds == 1.0
+    assert low.section_pause_seconds == 0.2
+    assert low.section_soft_seconds == 1.0
+
+    high = parser.parse_args(
+        [
+            "--model-dir",
+            "/m",
+            "--early-pause-seconds",
+            "3",
+            "--early-threshold",
+            "0.95",
+            "--section-min-seconds",
+            "60",
+            "--section-pause-seconds",
+            "5",
+            "--section-soft-seconds",
+            "300",
+        ]
+    )
+    assert high.early_pause_seconds == 3.0
+    assert high.early_threshold == 0.95
+    assert high.section_min_seconds == 60.0
+    assert high.section_pause_seconds == 5.0
+    assert high.section_soft_seconds == 300.0
+
+    for flag, raw in [
+        ("--early-pause-seconds", "0.19"),
+        ("--early-pause-seconds", "3.01"),
+        ("--early-pause-seconds", "nan"),
+        ("--early-pause-seconds", "inf"),
+        ("--early-threshold", "0.09"),
+        ("--early-threshold", "0.96"),
+        ("--early-threshold", "nan"),
+        ("--early-threshold", "-inf"),
+        ("--section-min-seconds", "0.99"),
+        ("--section-min-seconds", "60.01"),
+        ("--section-min-seconds", "nan"),
+        ("--section-pause-seconds", "0.19"),
+        ("--section-pause-seconds", "5.01"),
+        ("--section-pause-seconds", "inf"),
+        ("--section-soft-seconds", "0.99"),
+        ("--section-soft-seconds", "300.01"),
+        ("--section-soft-seconds", "inf"),
+    ]:
+        with pytest.raises(SystemExit) as info:
+            parser.parse_args(["--model-dir", "/m", flag, raw])
+        assert info.value.code == 2
+
+
 def _patch_main(monkeypatch, transcriber_cls) -> None:
     monkeypatch.setattr(
         "wyoming_parakeet.models.load_recognizer",
@@ -830,3 +1010,242 @@ def test_main_logs_active_section_decode(monkeypatch, caplog) -> None:
         "of at least 0.5 s; from 8 s on at any short pause)"
     )
     assert expected_info in caplog.text
+
+
+def test_main_logs_configured_pause_values(monkeypatch, caplog) -> None:
+    class Model:
+        def cancel(self):
+            pass
+
+    _patch_main(monkeypatch, Model)
+    with caplog.at_level(logging.INFO):
+        assert (
+            main_module.main(
+                [
+                    "--model-dir",
+                    "/m",
+                    "--vad",
+                    "--early-decode",
+                    "--section-decode",
+                    "--variant",
+                    "cohere-nano-q3km",
+                    "--vad-silence-seconds",
+                    "2.0",
+                    "--early-pause-seconds",
+                    "0.4",
+                    "--early-threshold",
+                    "0.6",
+                    "--section-min-seconds",
+                    "2",
+                    "--section-pause-seconds",
+                    "0.6",
+                    "--section-soft-seconds",
+                    "6",
+                ]
+            )
+            == 0
+        )
+    assert (
+        "early decode: on (starts after 0.4 s of silence, up to 1.6 s sooner); "
+        "threshold 0.6 (early_threshold)"
+    ) in caplog.text
+    assert (
+        "section decode: on (keeps sections of at least 2 s at pauses "
+        "of at least 0.6 s; from 6 s on at any short pause)"
+    ) in caplog.text
+
+
+def test_main_early_threshold_unset_follows_vad_threshold(monkeypatch, caplog) -> None:
+    class Model:
+        def cancel(self):
+            pass
+
+    _patch_main(monkeypatch, Model)
+    with caplog.at_level(logging.INFO):
+        assert (
+            main_module.main(
+                [
+                    "--model-dir",
+                    "/m",
+                    "--vad",
+                    "--early-decode",
+                    "--variant",
+                    "cohere-nano-q3km",
+                    "--vad-silence-seconds",
+                    "1.0",
+                    "--vad-threshold",
+                    "0.65",
+                ]
+            )
+            == 0
+        )
+    assert "threshold 0.65 (vad_threshold)" in caplog.text
+
+
+def test_main_section_pause_below_early_pause_logs_info(monkeypatch, caplog) -> None:
+    class Model:
+        def cancel(self):
+            pass
+
+    _patch_main(monkeypatch, Model)
+    with caplog.at_level(logging.INFO):
+        assert (
+            main_module.main(
+                [
+                    "--model-dir",
+                    "/m",
+                    "--vad",
+                    "--early-decode",
+                    "--section-decode",
+                    "--variant",
+                    "cohere-nano-q3km",
+                    "--vad-silence-seconds",
+                    "1.0",
+                    "--early-pause-seconds",
+                    "0.5",
+                    "--section-pause-seconds",
+                    "0.3",
+                ]
+            )
+            == 0
+        )
+    assert (
+        "section pause of 0.3 s is shorter than the early pause of 0.5 s; "
+        "the early pause is what counts"
+    ) in caplog.text
+    assert (
+        "section decode: on (keeps sections of at least 4 s at pauses "
+        "of at least 0.5 s; from 8 s on at any short pause)"
+    ) in caplog.text
+    assert "--section-decode has no effect" not in caplog.text
+
+
+def test_main_section_soft_at_or_below_min_logs_any_pause(monkeypatch, caplog) -> None:
+    class Model:
+        def cancel(self):
+            pass
+
+    _patch_main(monkeypatch, Model)
+    with caplog.at_level(logging.INFO):
+        assert (
+            main_module.main(
+                [
+                    "--model-dir",
+                    "/m",
+                    "--vad",
+                    "--early-decode",
+                    "--section-decode",
+                    "--variant",
+                    "cohere-nano-q3km",
+                    "--vad-silence-seconds",
+                    "1.0",
+                    "--section-min-seconds",
+                    "5",
+                    "--section-soft-seconds",
+                    "5",
+                ]
+            )
+            == 0
+        )
+    assert (
+        "section decode: on (keeps sections of at least 5 s at any early pause "
+        "from 0.5 s on)"
+    ) in caplog.text
+
+
+def test_main_section_warns_with_custom_pause_and_tolerance(
+    monkeypatch, caplog
+) -> None:
+    class Model:
+        def cancel(self):
+            pass
+
+    _patch_main(monkeypatch, Model)
+    for silence, expected in [
+        ("0.7", "raise it above 0.7"),
+        ("0.6", "raise it above 0.7"),
+    ]:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert (
+                main_module.main(
+                    [
+                        "--model-dir",
+                        "/m",
+                        "--vad",
+                        "--early-decode",
+                        "--section-decode",
+                        "--variant",
+                        "cohere-nano-q3km",
+                        "--vad-silence-seconds",
+                        silence,
+                        "--section-pause-seconds",
+                        "0.6",
+                    ]
+                )
+                == 0
+            )
+        assert "--section-decode has no effect" in caplog.text
+        assert expected in caplog.text
+        assert "section decode: on" not in caplog.text
+
+
+def test_main_passes_early_and_section_settings(monkeypatch) -> None:
+    class Model:
+        def cancel(self):
+            pass
+
+    _patch_main(monkeypatch, Model)
+    pool_kwargs: dict[str, object] = {}
+
+    class DummyPool:
+        def __init__(self, *args, **kwargs) -> None:
+            pool_kwargs.update(kwargs)
+            self.silence_seconds = 0.7
+            self.threshold = 0.5
+
+        def acquire(self, silence_seconds=None):
+            return object()
+
+        def release(self, *args) -> None:
+            pass
+
+    monkeypatch.setattr(main_module, "VadPool", DummyPool)
+    serve_kwargs: dict[str, object] = {}
+
+    async def capture(*args, **kwargs):
+        serve_kwargs.update(kwargs)
+
+    monkeypatch.setattr(main_module, "serve", capture)
+    assert (
+        main_module.main(
+            [
+                "--model-dir",
+                "/m",
+                "--vad",
+                "--early-decode",
+                "--section-decode",
+                "--variant",
+                "cohere-nano-q3km",
+                "--vad-silence-seconds",
+                "1.5",
+                "--early-pause-seconds",
+                "0.5",
+                "--early-threshold",
+                "0.7",
+                "--section-min-seconds",
+                "3",
+                "--section-pause-seconds",
+                "0.8",
+                "--section-soft-seconds",
+                "9",
+            ]
+        )
+        == 0
+    )
+    assert pool_kwargs["early_pause_seconds"] == 0.5
+    assert pool_kwargs["early_threshold"] == 0.7
+    assert pool_kwargs["threshold"] == 0.5
+    assert serve_kwargs["section_settings"] == SectionSettings(3.0, 0.8, 9.0)
+    assert serve_kwargs["early_decode"] is True
+    assert serve_kwargs["section_decode"] is True

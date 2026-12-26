@@ -273,11 +273,17 @@ class VadPool:
         silence_seconds: float,
         max_speech_seconds: float = 30.0,
         threshold: float = SPEECH_THRESHOLD,
+        early_pause_seconds: float = EARLY_SILENCE_SECONDS,
+        early_threshold: float | None = None,
     ) -> None:
         self._model = str(model)
         self.silence_seconds = silence_seconds
         #: How sure Silero must be that a window is speech.
         self.threshold = threshold
+        #: Silence that starts an early decode (see early.py).
+        self.early_pause_seconds = early_pause_seconds
+        #: Threshold of the pause watcher; ``None`` follows ``threshold``.
+        self.early_threshold = threshold if early_threshold is None else early_threshold
         # sherpa defaults this to 20 s, then quietly ends speech after 0.1 s of
         # silence; keep it beyond the handler's own max_seconds cap.
         self._max_speech = max_speech_seconds + 5.0
@@ -315,7 +321,11 @@ class VadPool:
         return Endpointer(self._make_detector(silence_seconds), silence_seconds)
 
     def _build_watcher(self) -> PauseWatcher:
-        return PauseWatcher(self._make_detector(EARLY_SILENCE_SECONDS))
+        return PauseWatcher(
+            self._make_detector(
+                self.early_pause_seconds, threshold=self.early_threshold
+            )
+        )
 
     def acquire(self, silence_seconds: float | None = None) -> Endpointer:
         silence = round(silence_seconds or self.silence_seconds, 3)

@@ -57,24 +57,68 @@ configuration:
   early_decode:
     name: Bei kurzer Pause mit dem Erkennen beginnen
     description: >-
-      Nach 0,3 Sekunden Stille mit dem Transkribieren beginnen, statt auf
-      vad_silence_seconds zu warten; ein Befehl ist dann bis zu vad_silence_seconds
-      minus 0,3 Sekunden früher fertig. Setzt die Sprachaktivitätserkennung und eines
-      der kleinen Cohere-Modelle voraus (cohere-nano-q4km, cohere-nano-q4ks,
-      cohere-nano-q3km, cohere-nano-q3ks, cohere-nano-q2k). Das Ergebnis wird nur
-      verwendet, wenn der Befehl an dieser Pause endet; sprichst du weiter, wird die
-      Erkennung abgebrochen. Jede Pause mitten im Satz kostet dadurch zusätzliche
-      Rechenzeit.
+      Schon nach einer kurzen Pause mit dem Transkribieren beginnen (siehe
+      early_pause_seconds, Standard 0,3 Sekunden), statt auf vad_silence_seconds zu
+      warten; ein Befehl ist dann bis zu vad_silence_seconds minus dieser Pause
+      früher fertig. Setzt die Sprachaktivitätserkennung und eines der kleinen
+      Cohere-Modelle voraus (cohere-nano-q4km, cohere-nano-q4ks, cohere-nano-q3km,
+      cohere-nano-q3ks, cohere-nano-q2k). Das Ergebnis wird nur verwendet, wenn der
+      Befehl an dieser Pause endet; sprichst du weiter, wird die Erkennung
+      abgebrochen. Jede Pause mitten im Satz kostet dadurch zusätzliche Rechenzeit.
   section_decode:
     name: Längeres Diktat in Abschnitten erkennen
     description: >-
       Nur zusammen mit „Bei kurzer Pause mit dem Erkennen beginnen“ (early_decode).
-      Wenn du nach mindestens 4 Sekunden Sprache mindestens 0,5 Sekunden pausierst,
-      wird der bisherige Text als fertiger Abschnitt behalten. Am Ende bleibt dann
-      weniger zu tun. Kurze Befehle ändern sich nicht. Es zählen nur Pausen, die kürzer
-      als vad_silence_seconds sind, denn eine längere beendet den Befehl: Stelle den Wert
-      auf 1 oder mehr und erhöhe max_seconds für lange Diktate. Ein Abschnitt kann einen
-      Punkt mitten im Satz setzen.
+      Wenn du nach mindestens section_min_seconds (Standard 4 Sekunden) Sprache
+      mindestens section_pause_seconds (Standard 0,5 Sekunden) pausierst, wird der
+      bisherige Text als fertiger Abschnitt behalten. Am Ende bleibt dann weniger zu
+      tun. Kurze Befehle ändern sich nicht. Es zählen nur Pausen, die kürzer als
+      vad_silence_seconds sind, denn eine längere beendet den Befehl: Stelle den Wert
+      auf 1 oder mehr und erhöhe max_seconds für lange Diktate. Ein Abschnitt kann
+      einen Punkt mitten im Satz setzen.
+  early_pause_seconds:
+    name: Sekunden Stille für einen frühen Start
+    description: >-
+      Nur zusammen mit „Bei kurzer Pause mit dem Erkennen beginnen“ (early_decode).
+      Wie viele Sekunden du schweigen musst, bevor das Erkennen früh beginnt (0,2 bis
+      3; Standard 0,3). Niedriger: die Antwort kann früher beginnen, aber mehr frühe
+      Starts werden verworfen, wenn du weitersprichst. Höher: weniger verworfene
+      Starts, aber der Vorsprung ist kleiner. Muss unter vad_silence_seconds minus
+      0,1 bleiben.
+  early_threshold:
+    name: Sprachschwelle für kurze Pausen
+    description: >-
+      Nur zusammen mit „Bei kurzer Pause mit dem Erkennen beginnen“ (early_decode). Wie
+      sicher die Erkennung sein muss, dass ein Geräusch Sprache ist, wenn sie nach
+      kurzen Pausen sucht (0,1 bis 0,95). Leer lassen, um vad_threshold zu verwenden.
+      Höher: Pausen werden bei Lärm leichter gefunden, aber leise Wörter können als
+      Pause gelten. Niedriger: Leise Wörter zählen als Sprache, aber bei Lärm können
+      Pausen übersehen werden. Für das Ende eines Befehls gilt weiterhin vad_threshold.
+  section_min_seconds:
+    name: Kürzester Abschnitt in Sekunden
+    description: >-
+      Nur zusammen mit „Längeres Diktat in Abschnitten erkennen“ (section_decode). Wie
+      lang ein Abschnitt sein muss, bevor eine Pause ihn abschließen kann (1 bis 60;
+      Standard 4). Niedriger: kürzere Abschnitte und weniger Wartezeit, aber mehr
+      falsche Punkte und weniger Zusammenhang. Höher: weniger und längere Abschnitte.
+  section_pause_seconds:
+    name: Pause, die einen Abschnitt abschließt
+    description: >-
+      Nur zusammen mit „Längeres Diktat in Abschnitten erkennen“ (section_decode). Wie
+      viele Sekunden du pausieren musst, um einen Abschnitt abzuschließen (0,2 bis 5;
+      Standard 0,5). Niedriger: weniger Wartezeit, aber mehr falsche Punkte. Höher: Nur
+      längere Pausen schließen einen Abschnitt ab. Ist der Wert kürzer als
+      early_pause_seconds, gilt early_pause_seconds. vad_silence_seconds muss mehr als
+      0,1 Sekunden länger sein als dieser Wert.
+  section_soft_seconds:
+    name: Abschnittslänge, ab der eine kurze Pause genügt
+    description: >-
+      Nur zusammen mit „Längeres Diktat in Abschnitten erkennen“ (section_decode). Ist
+      ein Abschnitt so viele Sekunden lang, schließt ihn schon eine Pause von
+      early_pause_seconds ab (1 bis 300; Standard 8). Niedriger: weniger Wartezeit, aber
+      mehr falsche Punkte. Höher: Auch lange Abschnitte brauchen die volle
+      section_pause_seconds. Bei einem Wert bis section_min_seconds genügt immer eine
+      kurze Pause.
   slow_client:
     name: Kompatibilität für langsame Geräte
     description: >-

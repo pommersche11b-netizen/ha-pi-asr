@@ -56,22 +56,64 @@ configuration:
   early_decode:
     name: Start decoding at a short pause
     description: >-
-      Start transcribing after 0.3 seconds of silence instead of waiting for
-      vad_silence_seconds, so a command is answered up to vad_silence_seconds minus
-      0.3 seconds sooner. Needs voice activity detection and one of the small Cohere
-      models (cohere-nano-q4km, cohere-nano-q4ks, cohere-nano-q3km, cohere-nano-q3ks,
-      cohere-nano-q2k). The result is used only if the command ends at that pause; if
-      you keep talking the decode is cancelled, which costs extra CPU time every time
-      you pause mid-sentence.
+      Start transcribing after a short pause (see early_pause_seconds,
+      default 0.3 seconds) instead of waiting for vad_silence_seconds, so a command
+      is answered up to vad_silence_seconds minus that pause sooner. Needs voice
+      activity detection and one of the small Cohere models (cohere-nano-q4km,
+      cohere-nano-q4ks, cohere-nano-q3km, cohere-nano-q3ks, cohere-nano-q2k). The
+      result is used only if the command ends at that pause; if you keep talking
+      the decode is cancelled, which costs extra CPU time every time you pause
+      mid-sentence.
   section_decode:
     name: Transcribe long dictation in sections
     description: >-
-      Only with "Start decoding at a short pause" (early_decode) on. When you pause for
-      at least 0.5 seconds after at least 4 seconds of speech, the text so far is kept as
-      a finished section, so less is left to do when you stop. Short commands do not
-      change. Only pauses shorter than vad_silence_seconds count, because a longer one
-      ends the command: set that to 1 or more, and raise max_seconds for long dictation.
-      A section can put a full stop in the middle of a sentence.
+      Only with "Start decoding at a short pause" (early_decode) on. When you pause
+      for at least section_pause_seconds (default 0.5 seconds) after at least
+      section_min_seconds (default 4 seconds) of speech, the text so far is kept as
+      a finished section, so less is left to do when you stop. Short commands do
+      not change. Only pauses shorter than vad_silence_seconds count, because a
+      longer one ends the command: set that to 1 or more, and raise max_seconds for
+      long dictation. A section can put a full stop in the middle of a sentence.
+  early_pause_seconds:
+    name: Seconds of silence for an early start
+    description: >-
+      Only with "Start decoding at a short pause" (early_decode) on. How many
+      seconds you must be silent before decoding starts early (0.2 to 3; default
+      0.3). Lower: the answer can start sooner, but there are more early starts
+      that are thrown away when you keep talking. Higher: fewer wasted starts, but
+      the head start is smaller. Must stay below vad_silence_seconds minus 0.1.
+  early_threshold:
+    name: Speech threshold for short pauses
+    description: >-
+      Only with "Start decoding at a short pause" (early_decode) on. How sure the
+      detector must be that a sound is speech when it looks for short pauses (0.1 to
+      0.95). Leave it empty to use vad_threshold. Higher: pauses are found more easily
+      in noise, but soft words may be taken for a pause. Lower: soft words count as
+      speech, but pauses may be missed in noise. The end of a command still uses
+      vad_threshold.
+  section_min_seconds:
+    name: Shortest section in seconds
+    description: >-
+      Only with "Transcribe long dictation in sections" (section_decode) on. How long a
+      section must be before a pause can finish it (1 to 60; default 4). Lower: shorter
+      sections and less waiting, but more false full stops and less context. Higher:
+      fewer and longer sections.
+  section_pause_seconds:
+    name: Pause that finishes a section
+    description: >-
+      Only with "Transcribe long dictation in sections" (section_decode) on. How many
+      seconds you must pause to finish a section (0.2 to 5; default 0.5). Lower: less
+      waiting, but more false full stops. Higher: only longer pauses finish a section.
+      If it is shorter than early_pause_seconds, early_pause_seconds counts.
+      vad_silence_seconds must be more than 0.1 seconds longer than this.
+  section_soft_seconds:
+    name: Section length from which a short pause is enough
+    description: >-
+      Only with "Transcribe long dictation in sections" (section_decode) on. Once a
+      section is this many seconds long, a pause of early_pause_seconds finishes it (1
+      to 300; default 8). Lower: less waiting, but more false full stops. Higher: long
+      sections also need the full section_pause_seconds. At or below
+      section_min_seconds, a short pause is always enough.
   slow_client:
     name: Slow client compatibility
     description: >-

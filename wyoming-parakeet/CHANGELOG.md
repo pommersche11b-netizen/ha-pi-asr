@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.14.0
+
+- Five new options tune the pauses of `early_decode` and `section_decode`, independent of the main
+  VAD settings. Their defaults keep the previous behaviour exactly:
+  - `early_pause_seconds` (0.2 to 3, default 0.3): silence that starts an early decode. `early_threshold`
+    (0.1 to 0.95, unset by default): Silero threshold of the early pause, following `vad_threshold` when
+    unset.
+  - `section_min_seconds` (1 to 60, default 4), `section_pause_seconds` (0.2 to 5, default 0.5) and
+    `section_soft_seconds` (1 to 300, default 8) set the shortest speech and pause that keep a section,
+    and the section length from which any early pause is enough.
+  - Lowering `early_pause_seconds` starts sooner but wastes more starts. Lowering the section values
+    makes the wait shorter but adds false full stops and less context. A higher `early_threshold`
+    finds pauses in noise more easily but may treat soft words as a pause; the text stays safe because
+    resumed speech is decoded and the tail check still runs.
+  - If `section_pause_seconds` is below `early_pause_seconds`, the early pause is what counts and the
+    startup log says so. If `section_soft_seconds` is at or below `section_min_seconds`, any early
+    pause ends a section from the minimum length on. The startup log reports the effective values.
+
 ## 0.13.0
 
 - New option `section_decode` (off by default), an extension of `early_decode`: when a pause
