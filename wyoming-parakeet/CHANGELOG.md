@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.1
+
+- `early_decode`: a click or bump shortly after a pause no longer throws away the early text.
+  When the normal decode keeps a little more sound than the early start covered, a second,
+  more sensitive voice check now decides whether that sound is speech: soft words still fall
+  back to the normal decode, while most clicks and bumps keep the early result. In 224 test
+  commands with soft words, knocks and room noise the text was the same with and without it.
+- The log now says why an early start was discarded, for example
+  `1 early start discarded (you talked on)` or
+  `3 early starts discarded (2x you talked on, sound after the pause may be speech)`.
+
 ## 0.12.0
 
 - New option `early_decode` (off by default): with voice activity detection and one of the

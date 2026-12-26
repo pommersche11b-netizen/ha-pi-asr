@@ -64,17 +64,38 @@ class HoldDetector:
 
 
 class FakePool(VadPool):
-    def __init__(self, silence_seconds: float = 1.0) -> None:
+    def __init__(
+        self, silence_seconds: float = 1.0, *, watcher_threshold: float = 0.02
+    ) -> None:
         super().__init__(model="unused", silence_seconds=silence_seconds)
         self.watcher_acquires = 0
         self.watcher_releases = 0
+        self.watcher_threshold = watcher_threshold
+        self.tail_calls: list[tuple[int, int]] = []
+        self.tail_speech = False
+        self.tail_error: Exception | None = None
+        self.tail_gate: threading.Event | None = None
+        self.tail_entered = threading.Event()
+
+    def may_hold_speech(self, samples, rate) -> bool:
+        self.tail_calls.append((int(samples.size), int(rate)))
+        if self.tail_error is not None:
+            raise self.tail_error
+        if self.tail_gate is not None:
+            self.tail_entered.set()
+            self.tail_gate.wait(timeout=10)
+        return self.tail_speech
 
     def _build(self, silence_seconds: float) -> Endpointer:
         hold = round(silence_seconds / 0.032)
         return Endpointer(HoldDetector(hold_windows=hold), silence_seconds)
 
     def _build_watcher(self) -> PauseWatcher:
-        return PauseWatcher(HoldDetector(hold_windows=round(0.3 / 0.032)))
+        return PauseWatcher(
+            HoldDetector(
+                threshold=self.watcher_threshold, hold_windows=round(0.3 / 0.032)
+            )
+        )
 
     def acquire_watcher(self) -> PauseWatcher:
         self.watcher_acquires += 1
@@ -83,6 +104,57 @@ class FakePool(VadPool):
     def release_watcher(self, watcher: PauseWatcher) -> None:
         self.watcher_releases += 1
         super().release_watcher(watcher)
+
+
+class TailRecordingDetector:
+    """Tail detector fake: speech when any sample in a window is non-zero."""
+
+    def __init__(self) -> None:
+        self.reset_calls = 0
+        self.windows: list[np.ndarray] = []
+        self.queued = False
+        self._speech = False
+
+    def reset(self) -> None:
+        self.reset_calls += 1
+        self._speech = False
+
+    def accept_waveform(self, samples: np.ndarray) -> None:
+        self.windows.append(samples.copy())
+        self._speech = bool(samples.any())
+
+    def is_speech_detected(self) -> bool:
+        return self._speech
+
+    def empty(self) -> bool:
+        return not self.queued
+
+
+class TailPool(VadPool):
+    def __init__(self, detector: TailRecordingDetector | None = None) -> None:
+        super().__init__(model="unused", silence_seconds=0.7)
+        self.detector = detector or TailRecordingDetector()
+        self.made: list[tuple[float, float | None, float | None]] = []
+
+    def _make_detector(
+        self,
+        silence_seconds: float,
+        *,
+        threshold: float | None = None,
+        min_speech_seconds: float | None = None,
+    ):
+        self.made.append((silence_seconds, threshold, min_speech_seconds))
+        return self.detector
+
+
+class BrokenTailPool(VadPool):
+    def __init__(self) -> None:
+        super().__init__(model="unused", silence_seconds=0.7)
+        self.builds = 0
+
+    def _make_detector(self, *args, **kwargs):
+        self.builds += 1
+        raise RuntimeError("no detector")
 
 
 class FakeEarlyTranscriber:
@@ -286,7 +358,8 @@ async def test_used_early_result_transcribes_once_and_logs_saved(
     assert len(fake.calls) == 1
     assert _transcripts(handler) == ["early text"]
     assert "started early, saved" in caplog.text
-    assert "early start(s) discarded" not in caplog.text
+    assert "early start discarded" not in caplog.text
+    assert pool.tail_calls == []
     assert pool.watcher_acquires == 1
     assert pool.watcher_releases == 1
 
@@ -315,28 +388,35 @@ async def test_resume_cancels_and_final_decode_gets_all_audio(
     # The final call decodes the full trimmed audio, not just the first pause.
     assert len(fake.calls) >= 2
     assert fake.calls[-1][0].size > fake.calls[0][0].size
-    assert "1 early start(s) discarded" in caplog.text
+    assert "1 early start discarded (you talked on)" in caplog.text
 
 
-async def test_blip_extending_end_makes_attempt_unusable() -> None:
+async def test_blip_extending_end_makes_attempt_unusable(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     fake = FakeEarlyTranscriber(texts=["early", "normal"])
-    pool = FakePool(silence_seconds=1.0)
+    # Blip is loud enough for the endpointer but below the watcher's threshold,
+    # so it moves speech_end without counting as talking on.
+    pool = FakePool(silence_seconds=1.0, watcher_threshold=0.05)
     handler = _handler(fake, pool=pool, variant="cohere-nano-q3km")
 
     await _begin(handler)
-    await _feed(handler, 3000, 10)
-    await _feed(handler, 0, 6)
-    await _wait_until(lambda: bool(fake.calls))
-    # A short speech blip after the pause, then silence to the real end, in one
-    # block: the endpointer stops there, so no new attempt may start.
-    await handler.handle_event(_combined_chunk([(3000, 3), (0, 20)]))
+    with caplog.at_level(logging.INFO):
+        await _feed(handler, 3000, 10)
+        await _feed(handler, 0, 6)
+        await _wait_until(lambda: bool(fake.calls))
+        # A short speech blip after the pause, then silence to the real end, in
+        # one block: the endpointer stops there, so no new attempt may start.
+        await handler.handle_event(_combined_chunk([(1000, 3), (0, 20)]))
 
     assert _transcripts(handler) == ["normal"]
     assert len(fake.calls) == 2  # discarded attempt + normal decode
+    assert pool.tail_calls == []
+    assert "sound after the pause may be speech" in caplog.text
 
 
-async def test_quiet_audible_sound_after_pause_is_not_used() -> None:
-    fake = FakeEarlyTranscriber(texts=["early", "normal"])
+async def test_click_in_tail_uses_early_text() -> None:
+    fake = FakeEarlyTranscriber("early text")
     pool = FakePool(silence_seconds=1.0)
     handler = _handler(fake, pool=pool, variant="cohere-nano-q3km")
 
@@ -344,12 +424,114 @@ async def test_quiet_audible_sound_after_pause_is_not_used() -> None:
     await _feed(handler, 3000, 10)
     await _feed(handler, 0, 6)
     await _wait_until(lambda: bool(fake.calls))
-    # Quiet audible sound (below the detector threshold) is kept by trim_silence.
-    await _feed(handler, 200, 6)
+    # One quiet frame (below the detector threshold) is audible to trim_silence.
+    await _feed(handler, 200, 1)
     await _feed(handler, 0, 16)
+
+    assert _transcripts(handler) == ["early text"]
+    assert len(fake.calls) == 1
+    assert len(pool.tail_calls) == 1
+
+
+async def test_soft_speech_in_tail_is_not_used(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeEarlyTranscriber(texts=["early", "normal"])
+    pool = FakePool(silence_seconds=1.0)
+    pool.tail_speech = True
+    handler = _handler(fake, pool=pool, variant="cohere-nano-q3km")
+
+    await _begin(handler)
+    with caplog.at_level(logging.INFO):
+        await _feed(handler, 3000, 10)
+        await _feed(handler, 0, 6)
+        await _wait_until(lambda: bool(fake.calls))
+        # Quiet audible sound (below the detector threshold) is kept by trim_silence.
+        await _feed(handler, 200, 6)
+        await _feed(handler, 0, 16)
 
     assert _transcripts(handler) == ["normal"]
     assert len(fake.calls) == 2
+    assert len(pool.tail_calls) == 1
+    assert fake.calls[-1][0].size > fake.calls[0][0].size
+    assert "sound after the pause may be speech" in caplog.text
+
+
+async def test_tail_checker_exception_falls_back_to_normal_decode(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeEarlyTranscriber(texts=["early", "normal"])
+    pool = FakePool(silence_seconds=1.0)
+    pool.tail_error = RuntimeError("boom")
+    handler = _handler(fake, pool=pool, variant="cohere-nano-q3km")
+
+    await _begin(handler)
+    with caplog.at_level(logging.INFO):
+        await _feed(handler, 3000, 10)
+        await _feed(handler, 0, 6)
+        await _wait_until(lambda: bool(fake.calls))
+        await _feed(handler, 200, 6)
+        await _feed(handler, 0, 16)
+
+    assert _transcripts(handler) == ["normal"]
+    assert len(fake.calls) == 2
+    assert len(pool.tail_calls) == 1
+    assert "sound after the pause may be speech" in caplog.text
+
+
+async def test_tail_check_not_run_when_end_is_covered() -> None:
+    fake = FakeEarlyTranscriber("early text")
+    pool = FakePool(silence_seconds=1.0)
+    pool.tail_error = RuntimeError("must not run")
+    handler = _handler(fake, pool=pool, variant="cohere-nano-q3km")
+
+    await _begin(handler)
+    await _feed(handler, 3000, 10)
+    await _feed(handler, 0, 6)
+    await _wait_until(lambda: bool(fake.calls))
+    await _feed(handler, 0, 12)
+
+    assert _transcripts(handler) == ["early text"]
+    assert len(fake.calls) == 1
+    assert pool.tail_calls == []
+
+
+async def test_preempted_during_tail_check(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeEarlyTranscriber(texts=["early", "normal"], block_first=True)
+    lock = asyncio.Lock()
+    pool = FakePool(silence_seconds=1.0)
+    pool.tail_gate = threading.Event()
+    first = _handler(fake, pool=pool, lock=lock, variant="cohere-nano-q3km")
+    second = _handler(
+        FakeEarlyTranscriber("other"),
+        pool=pool,
+        lock=lock,
+        decoder=first._early_decoder,
+        variant="cohere-nano-q3km",
+    )
+    await _begin(first)
+    with caplog.at_level(logging.INFO):
+        await _feed(first, 3000, 10)
+        await _feed(first, 0, 6)
+        await _wait_thread(fake.started)
+        attempt = first._early_attempt
+        assert attempt is not None
+        finish = asyncio.ensure_future(
+            first.handle_event(_combined_chunk([(200, 1), (0, 20)]))
+        )
+        await _wait_thread(pool.tail_entered)
+        waiter = asyncio.ensure_future(second._locked_thread(lambda: "second done"))
+        await _wait_until(lambda: attempt.cancelled.is_set())
+        assert attempt.reason == "another command needed the CPU"
+        pool.tail_gate.set()
+        assert await waiter == "second done"
+        await finish
+
+    assert attempt.reason == "another command needed the CPU"
+    assert _transcripts(first) == ["normal"]
+    assert "another command needed the CPU" in caplog.text
 
 
 # ------------------------------------------------------------ failures/reset
@@ -374,10 +556,11 @@ async def test_aborted_and_other_exception_fall_back_to_normal_decode(
     await _feed(handler2, 3000, 10)
     await _feed(handler2, 0, 6)
     await _wait_thread(boom.started)
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         await _feed(handler2, 0, 16)
     assert _transcripts(handler2) == ["normal"]
-    assert caplog.text.count("early decode failed") == 1
+    assert caplog.text.count("early decode failed; decoding normally at the end") == 1
+    assert "1 early start discarded (early decode failed)" in caplog.text
 
 
 async def test_disconnect_during_attempt_keeps_lock_until_thread_ends() -> None:
@@ -481,30 +664,91 @@ async def test_attempts_are_capped_per_command() -> None:
     for _ in range(8):
         await _feed(handler, 0, 5)  # pause
         await _feed(handler, 3000, 5)  # resume
-    assert handler._early_starts == 5
+    assert len(handler._early_attempts) == 5
     await _feed(handler, 0, 16)
     await handler.handle_event(Event("audio-stop", {}))
 
 
-async def test_audio_stop_mid_pause_and_max_seconds_decode_normally() -> None:
+async def test_audio_stop_mid_pause_and_max_seconds_decode_normally(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     fake = FakeEarlyTranscriber("normal")
     handler = _handler(fake, variant="cohere-nano-q3km")
     await _begin(handler)
-    await _feed(handler, 3000, 10)
-    await _feed(handler, 0, 6)
-    await _wait_until(lambda: bool(fake.calls))
-    await handler.handle_event(Event("audio-stop", {}))
+    with caplog.at_level(logging.INFO):
+        await _feed(handler, 3000, 10)
+        await _feed(handler, 0, 6)
+        await _wait_until(lambda: bool(fake.calls))
+        await handler.handle_event(Event("audio-stop", {}))
     assert _transcripts(handler) == ["normal"]
     assert len(fake.calls) == 2
+    assert (
+        "1 early start discarded (the command ended without a detected pause)"
+        in caplog.text
+    )
 
     fake2 = FakeEarlyTranscriber("normal")
     handler2 = _handler(fake2, variant="cohere-nano-q3km", max_seconds=0.8)
     await _begin(handler2)
-    await _feed(handler2, 3000, 8)
-    await _feed(handler2, 0, 6)
-    await _wait_until(lambda: bool(fake2.calls))
-    await _feed(handler2, 3000, 4)  # hits max_seconds while an attempt exists
+    with caplog.at_level(logging.INFO):
+        await _feed(handler2, 3000, 8)
+        await _feed(handler2, 0, 6)
+        await _wait_until(lambda: bool(fake2.calls))
+        await _feed(handler2, 3000, 4)  # hits max_seconds while an attempt exists
     assert _transcripts(handler2) == ["normal"]
+    assert (
+        "1 early start discarded (the command ended without a detected pause)"
+        in caplog.text
+    )
+
+
+async def test_queued_attempt_at_end_says_no_time(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeEarlyTranscriber("normal")
+    handler = _handler(fake, variant="cohere-nano-q3km")
+    await _begin(handler)
+    with caplog.at_level(logging.INFO):
+        await _feed(handler, 3000, 10)
+        await _feed(handler, 0, 6)  # starts the task; no yield before the end
+        await _feed(handler, 0, 16)
+    assert _transcripts(handler) == ["normal"]
+    assert "1 early start discarded (no time to start)" in caplog.text
+
+
+async def test_start_not_covered_says_speech_began_earlier(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeEarlyTranscriber(texts=["early", "normal"])
+    handler = _handler(fake, variant="cohere-nano-q3km")
+    await _begin(handler)
+    with caplog.at_level(logging.INFO):
+        await _feed(handler, 3000, 10)
+        await _feed(handler, 0, 6)
+        await _wait_until(lambda: bool(fake.calls))
+        attempt = handler._early_attempt
+        assert attempt is not None and attempt.range is not None
+        attempt.range = (attempt.range[0] + RATE // 2, attempt.range[1])
+        await _feed(handler, 0, 16)
+    assert _transcripts(handler) == ["normal"]
+    assert "1 early start discarded (speech began earlier)" in caplog.text
+
+
+async def test_48k_stereo_tail_check_uses_early_text() -> None:
+    fake = FakeEarlyTranscriber("early text")
+    pool = FakePool(silence_seconds=1.0)
+    handler = _handler(fake, pool=pool, variant="cohere-nano-q3km")
+    kwargs = {"rate": 48000, "width": 2, "channels": 2, "frames": 3072}
+    await _begin(handler, rate=48000, width=2, channels=2)
+    await _feed(handler, 3000, 10, **kwargs)
+    await _feed(handler, 0, 6, **kwargs)
+    await _wait_until(lambda: bool(fake.calls))
+    await _feed(handler, 200, 1, **kwargs)
+    await _feed(handler, 0, 16, **kwargs)
+    assert _transcripts(handler) == ["early text"]
+    assert len(fake.calls) == 1
+    assert len(pool.tail_calls) == 1
+    assert pool.tail_calls[0][1] == 48000
 
 
 async def test_aggressive_sensitivity_makes_no_attempt() -> None:
@@ -516,7 +760,7 @@ async def test_aggressive_sensitivity_makes_no_attempt() -> None:
     await _feed(handler, 3000, 10)
     await _feed(handler, 0, 20)
     await handler.handle_event(Event("audio-stop", {}))
-    assert handler._early_starts == 0
+    assert handler._early_attempts == []
     assert len(fake.calls) == 1
 
 
@@ -878,6 +1122,97 @@ def test_main_logs_active_early_decode(monkeypatch, caplog) -> None:
     )
 
 
+# --------------------------------------------- tail detector and summary
+
+
+def test_may_hold_speech_reuses_detector_resamples_and_pads() -> None:
+    detector = TailRecordingDetector()
+    pool = TailPool(detector)
+    # 0.1 s at 48 kHz -> 1600 samples at 16 kHz -> 3 full windows + 64 padded.
+    assert pool.may_hold_speech(np.zeros(4800, dtype=np.float32), 48000) is False
+    assert pool.made == [(0.1, 0.2, 0.03)]
+    assert detector.reset_calls == 2
+    assert len(detector.windows) == 4
+    assert all(window.size == 512 for window in detector.windows)
+    assert not detector.windows[-1][64:].any()
+
+    assert pool.may_hold_speech(np.ones(512, dtype=np.float32), 16000) is True
+    assert pool.made == [(0.1, 0.2, 0.03)]
+    assert detector.reset_calls == 4
+
+
+def test_may_hold_speech_true_on_queued_segment() -> None:
+    detector = TailRecordingDetector()
+    detector.queued = True
+    pool = TailPool(detector)
+    assert pool.may_hold_speech(np.zeros(512, dtype=np.float32), 16000) is True
+
+
+def test_may_hold_speech_exception_warns_once_and_returns_true(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pool = BrokenTailPool()
+    with caplog.at_level(logging.WARNING):
+        assert pool.may_hold_speech(np.ones(160, dtype=np.float32), 16000) is True
+        assert pool.may_hold_speech(np.ones(160, dtype=np.float32), 16000) is True
+    assert pool.builds == 2
+    assert caplog.text.count("early tail check failed") == 1
+
+
+def test_early_discard_summary_reasons_and_grouping() -> None:
+    from types import SimpleNamespace
+
+    from wyoming_parakeet.handler import _early_discard_summary
+
+    reasons = [
+        "you talked on",
+        "sound after the pause may be speech",
+        "speech began earlier",
+        "another command needed the CPU",
+        "no time to start",
+        "early decode failed",
+        "the command ended without a detected pause",
+    ]
+    for reason in reasons:
+        attempts = [SimpleNamespace(reason=reason)]
+        assert (
+            _early_discard_summary(attempts, None)
+            == f"1 early start discarded ({reason})"
+        )
+    attempts = [
+        SimpleNamespace(reason="you talked on"),
+        SimpleNamespace(reason="you talked on"),
+        SimpleNamespace(reason="sound after the pause may be speech"),
+    ]
+    assert _early_discard_summary(attempts, None) == (
+        "3 early starts discarded "
+        "(2x you talked on, sound after the pause may be speech)"
+    )
+    used = SimpleNamespace(reason=None)
+    attempts = [SimpleNamespace(reason="you talked on"), used]
+    assert _early_discard_summary(attempts, used) == (
+        "1 early start discarded (you talked on)"
+    )
+
+
+async def test_first_reason_wins_on_attempt() -> None:
+    attempt = early_module.EarlyAttempt(
+        owner=object(),
+        decoder=None,
+        pcm=b"",
+        rate=RATE,
+        width=2,
+        channels=1,
+        speech_start_seconds=0.0,
+        speech_end_seconds=0.5,
+        language="en",
+        pause_cutter=None,
+    )
+    attempt.note_reason("you talked on")
+    attempt.note_reason("another command needed the CPU")
+    assert attempt.reason == "you talked on"
+
+
 # --------------------------------------------------------------- integration
 
 
@@ -928,3 +1263,35 @@ async def test_real_cancel_then_normal_decode_on_same_session() -> None:
 
     again = await asyncio.to_thread(transcriber.transcribe, samples, rate, "en")
     assert again == expected
+
+
+@pytest.mark.integration
+def test_real_silero_tail_check_ignores_click_and_flags_quiet_speech() -> None:
+    from pathlib import Path
+
+    from wyoming_parakeet.vad import VAD_FILE
+
+    model_dir = Path(
+        __import__("os").environ.get("WYOMING_PARAKEET_MODEL_DIR", ".cache/models")
+    )
+    model = model_dir / VAD_FILE
+    if not model.is_file():
+        pytest.skip(f"{VAD_FILE} not present under {model_dir}")
+    clip_dir = model_dir / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+    clip = clip_dir / "test_wavs" / "en.wav"
+    if not clip.is_file():
+        pytest.skip("test clip not present")
+    import wave
+
+    with wave.open(str(clip), "rb") as wav:
+        rate = wav.getframerate()
+        raw = wav.readframes(wav.getnframes())
+    speech = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    rms = float(np.sqrt(np.mean(speech * speech)))
+    quiet = speech * (10 ** (-36 / 20) / rms)
+    pool = VadPool(model=model, silence_seconds=0.7)
+
+    click = np.zeros(int(rate * 0.5), dtype=np.float32)
+    click[int(rate * 0.1) : int(rate * 0.1) + int(rate * 0.01)] = 0.3
+    assert pool.may_hold_speech(click, rate) is False
+    assert pool.may_hold_speech(quiet, rate) is True

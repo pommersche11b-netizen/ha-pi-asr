@@ -29,6 +29,17 @@ _LOGGER = logging.getLogger(__name__)
 CANCEL_RETRY_SECONDS = 0.05
 #: Coverage tolerance for the early attempt's sample range.
 COVERAGE_TOLERANCE_SECONDS = 0.1
+#: Audio before the attempt's end that is re-checked for speech.
+TAIL_CHECK_SECONDS = 0.2
+
+#: Why an early start was discarded.  The first reason set on an attempt wins.
+REASON_TALKED_ON = "you talked on"
+REASON_TAIL_SPEECH = "sound after the pause may be speech"
+REASON_START_NOT_COVERED = "speech began earlier"
+REASON_PREEMPTED = "another command needed the CPU"
+REASON_NO_TIME = "no time to start"
+REASON_FAILED = "early decode failed"
+REASON_NO_PAUSE = "the command ended without a detected pause"
 
 
 @dataclass
@@ -72,6 +83,7 @@ class EarlyAttempt:
         self.task: asyncio.Task | None = None
         self.cancelled = threading.Event()
         self.committed = False
+        self.reason: str | None = None
         self.started_at: float | None = None
         self.result: EarlyResult | None = None
         self.holds_lock = False
@@ -94,7 +106,13 @@ class EarlyAttempt:
     async def wait_range_ready(self) -> None:
         await asyncio.shield(self._range_ready)
 
-    def cancel(self) -> None:
+    def note_reason(self, reason: str | None) -> None:
+        """Keep the first reason why this attempt was discarded."""
+        if reason and self.reason is None:
+            self.reason = reason
+
+    def cancel(self, reason: str | None = None) -> None:
+        self.note_reason(reason)
         self.worker_cancel()
 
     def worker_cancel(self) -> None:
@@ -140,6 +158,7 @@ class EarlyAttempt:
             )
             self.range = (prepared.start, prepared.end)
         except Exception as err:  # noqa: BLE001 - never fail the command here
+            self.note_reason(REASON_FAILED)
             self._loop.call_soon_threadsafe(self._mark_range_ready)
             self._log_failure(err)
             return
@@ -155,6 +174,7 @@ class EarlyAttempt:
             decoded = len(prepared.audio) / rate if rate else 0.0
             self.result = EarlyResult(text, compute, decoded)
         except Exception as err:  # noqa: BLE001 - discard and decode normally
+            self.note_reason(REASON_FAILED)
             self._log_failure(err)
 
     def _log_failure(self, err: Exception) -> None:
@@ -270,6 +290,7 @@ class EarlyDecoder:
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 - a broken attempt is discarded
+            attempt.note_reason(REASON_FAILED)
             if not attempt.cancelled.is_set() and not _is_aborted(err):
                 _LOGGER.warning(
                     "early decode failed; decoding normally at the end",
@@ -283,10 +304,11 @@ class EarlyDecoder:
         if not task.cancelled():
             task.exception()  # retrieved here: the awaiter may be gone
 
-    def cancel(self, attempt: EarlyAttempt | None) -> None:
+    def cancel(self, attempt: EarlyAttempt | None, reason: str | None = None) -> None:
         """Idempotently abort an attempt (event-loop side)."""
         if attempt is None:
             return
+        attempt.note_reason(reason)
         attempt.worker_cancel()
         task = attempt.task
         if task is None or task.done():
@@ -302,7 +324,7 @@ class EarlyDecoder:
         """Cancel every attempt that is not committed to being used."""
         for attempt in list(self._attempts):
             if not attempt.committed:
-                self.cancel(attempt)
+                self.cancel(attempt, REASON_PREEMPTED)
 
     def begin_wait(self) -> None:
         self._real_waiters += 1

@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .audio import resample
+
 _LOGGER = logging.getLogger(__name__)
 
 VAD_SAMPLE_RATE = 16000
@@ -35,6 +37,13 @@ MIN_SPEECH_SECONDS = 0.25
 SPEECH_THRESHOLD = 0.5
 #: A short silence that starts an early decode (see early.py).
 EARLY_SILENCE_SECONDS = 0.3
+
+#: Sensitive check of the sound after an early pause (see
+#: VadPool.may_hold_speech).  Measured on synthetic sounds: flags soft words
+#: the main threshold misses, while ignoring clicks and most bumps.
+TAIL_THRESHOLD = 0.2
+TAIL_MIN_SPEECH_SECONDS = 0.03
+TAIL_MIN_SILENCE_SECONDS = 0.1
 
 #: Home Assistant's own seconds-of-silence for the per-satellite
 #: "finished speaking detection" levels (assist_pipeline/vad.py).  "default"
@@ -275,15 +284,26 @@ class VadPool:
         self._idle: dict[float, list[Endpointer]] = {}
         self._idle_watchers: list[PauseWatcher] = []
         self._mutex = threading.Lock()
+        self._tail_detector = None
+        self._tail_lock = threading.Lock()
+        self._tail_warned = False
 
-    def _make_detector(self, silence_seconds: float):
+    def _make_detector(
+        self,
+        silence_seconds: float,
+        *,
+        threshold: float | None = None,
+        min_speech_seconds: float | None = None,
+    ):
         import sherpa_onnx
 
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = self._model
         config.silero_vad.min_silence_duration = silence_seconds
-        config.silero_vad.min_speech_duration = MIN_SPEECH_SECONDS
-        config.silero_vad.threshold = self.threshold
+        config.silero_vad.min_speech_duration = (
+            MIN_SPEECH_SECONDS if min_speech_seconds is None else min_speech_seconds
+        )
+        config.silero_vad.threshold = self.threshold if threshold is None else threshold
         config.silero_vad.max_speech_duration = self._max_speech
         config.sample_rate = VAD_SAMPLE_RATE
         config.num_threads = 1
@@ -325,3 +345,45 @@ class VadPool:
         with self._mutex:
             if len(self._idle_watchers) < self.MAX_IDLE:
                 self._idle_watchers.append(watcher)
+
+    def may_hold_speech(self, samples: np.ndarray, rate: int) -> bool:
+        """Sensitive check whether a short stretch holds speech.
+
+        Used by early decode on the sound after a pause, where the main
+        detector's threshold misses soft words but trim_silence still keeps
+        them.  Any failure returns True, so the command is decoded normally.
+        """
+        if samples.size == 0:
+            return False
+        with self._tail_lock:
+            try:
+                if self._tail_detector is None:
+                    self._tail_detector = self._make_detector(
+                        TAIL_MIN_SILENCE_SECONDS,
+                        threshold=TAIL_THRESHOLD,
+                        min_speech_seconds=TAIL_MIN_SPEECH_SECONDS,
+                    )
+                detector = self._tail_detector
+                detector.reset()
+                try:
+                    audio = resample(samples, rate, VAD_SAMPLE_RATE)
+                    padding = (-audio.size) % WINDOW
+                    if padding:
+                        audio = np.concatenate(
+                            (audio, np.zeros(padding, dtype=np.float32))
+                        )
+                    for offset in range(0, audio.size, WINDOW):
+                        detector.accept_waveform(audio[offset : offset + WINDOW])
+                        if detector.is_speech_detected() or not detector.empty():
+                            return True
+                    return False
+                finally:
+                    detector.reset()
+            except Exception:  # noqa: BLE001 - safe side: decode normally
+                if not self._tail_warned:
+                    self._tail_warned = True
+                    _LOGGER.warning(
+                        "early tail check failed; decoding normally at the end",
+                        exc_info=True,
+                    )
+                return True

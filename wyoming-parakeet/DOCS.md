@@ -243,11 +243,18 @@ A command that decodes faster than that saves only its decode time.
   says why it stays off.
 - It does not change the accuracy. The same model runs, and the early text is used only if it
   covers everything the normal decode would have heard; otherwise the command is decoded as usual.
+  If the pause is followed by a sound that the normal decode keeps, a second, more sensitive
+  voice check decides whether it is speech: soft words fall back to the normal decode, while
+  most clicks and bumps no longer throw the early text away.
 - Every pause in the middle of a sentence costs extra CPU time. After you talk on, the cancelled
   decode can keep running for up to about 60 % of its time, because the first part of a Cohere
   decode cannot be interrupted. A second satellite may have to wait for that too.
 - It is skipped when the silence is 0.4 s or shorter, as with *aggressive* on a satellite.
-- The transcript log shows `started early, saved 690 ms`, or `1 early start(s) discarded`.
+- The transcript log shows `started early, saved 690 ms`, or a discarded start with its reason:
+  `1 early start discarded (you talked on)`, `3 early starts discarded (2x you talked on, sound
+  after the pause may be speech)`. The reasons are `you talked on`, `sound after the pause may be
+  speech`, `speech began earlier`, `another command needed the CPU`, `no time to start`, `early
+  decode failed` and `the command ended without a detected pause`.
 
 Not yet measured on a real Pi 4. On a PC with a workload imitating a Pi 4 (`cohere-nano-q3km`,
 1.0 s of silence), answers came about 0.6 s sooner on average, with the same text. The gain is a
