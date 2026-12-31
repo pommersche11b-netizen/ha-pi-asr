@@ -405,6 +405,12 @@ class ParakeetAsrHandler(AsyncEventHandler):
             self._channels = channels
             self._have_format = True
             self._start_ms = audio_start.timestamp
+            prepare = getattr(self._transcriber, "prepare", None)
+            if prepare is not None:
+                try:
+                    prepare()
+                except Exception:  # noqa: BLE001 - must never affect the command
+                    _LOGGER.debug("transcriber prepare failed", exc_info=True)
             start_stream = getattr(self._transcriber, "start_stream", None)
             if start_stream is not None:
                 try:

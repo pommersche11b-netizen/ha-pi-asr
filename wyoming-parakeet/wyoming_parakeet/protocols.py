@@ -33,6 +33,11 @@ class Transcriber(Protocol):
     # (currently only the transcribe.cpp GGUF models) supports early decode.
     # ``cancel()`` is safe to call from another thread while ``transcribe()``
     # runs, and makes that call raise ``transcribe_cpp.errors.Aborted``.
+    #
+    # Optional capability: a transcriber that also has a callable ``prepare()``
+    # gets it called once when a valid ``audio-start`` arrives, before speech is
+    # buffered (the GGUF models read evicted pages back into memory while the
+    # user speaks).  It must return quickly and must not raise.
 
 
 class StreamSession(Protocol):

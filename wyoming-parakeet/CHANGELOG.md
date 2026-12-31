@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.0
+
+- The small Cohere models (`cohere-nano-q4km`, `-q4ks`, `-q3km`, `-q3ks`, `-q2k`) answer sooner
+  after the system had dropped the model from memory. Linux may do that when it needs the memory
+  while the add-on is idle; the next command then waited for the SD card. The add-on now reads the
+  missing parts back while you speak. Nothing is held in memory for it and there is no new option.
+  A line in the log says when it happened.
+
 ## 0.16.0
 
 - New option `section_overlap_seconds` (0 to 3, default 0 = off): with `section_decode`

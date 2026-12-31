@@ -95,6 +95,15 @@ Memory of `cohere-nano-q3km` as Home Assistant showed it on the same Pi 4 (4 GB)
 it levelled off after about 20 commands. Home Assistant can also count files that Linux keeps
 cached, so the same settings can show a few percent more after another restart.
 
+**When the system needs the memory.** The small Cohere models (`cohere-nano-q4km`, `-q4ks`, `-q3km`,
+`-q3ks` and `-q2k`) are not copied into the add-on's own memory: Linux keeps the model file cached and
+may drop it when something else needs the memory. The next command then has to read it from disk
+again. The add-on notices this when a command starts and reads the missing parts back while you
+speak, unless there is too little free memory for them. On a PC with a disk slowed to about 38 MB/s, like an SD card, the answer to a 4 s command came
+7.5 s after its end without this, and 3.6 s with it (0.1 s when nothing had been dropped).
+Not yet measured on a real Pi 4. The log shows it when it happens (see
+[Reading the log](#reading-the-log)).
+
 Licence of each model (read it before the first download; the add-on's **Configuration** tab
 shows the same URLs as plain text under *Model*, which Home Assistant does not make
 clickable, and the log prints them when a download starts):
@@ -627,6 +636,11 @@ transcript (2.8s audio in 2.9s wall, 0.97x, decode 410 ms, 146 ms per audio seco
 - **word list**: when a spelling fix changes the transcript, one line is logged as
   `word list: 'old' -> 'new'`. The startup log says whether word lists are on and how many
   words this model cannot boost.
+- **the system had dropped the model from memory**: Linux needed the memory and the model (one of the
+  small Cohere models) had to be read from disk again, for example
+  `read 268 of 268 MB back from disk in 7.0 s`. That command may take longer. If you see it often,
+  the device is short of memory: stop add-ons you do not need, or choose a smaller model.
+  Less than 8 MB is not logged.
 
 `max_seconds` counts **audio** seconds, not wall time. A `max_seconds: 30` cap on a
 device uploading at `0.2x` is 150 s of wall time, which is why that cap now transcribes

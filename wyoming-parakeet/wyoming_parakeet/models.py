@@ -25,6 +25,7 @@ import sherpa_onnx
 from .audio import resample
 from .commands import fix_command
 from .protocols import Transcriber
+from .readback import ReadBack
 from .words import FORBIDDEN_CHARACTERS, Snapshot, WordStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -817,6 +818,7 @@ class GgufTranscriber:
         *,
         model=None,
         truncated=None,
+        readback: ReadBack | None = None,
     ) -> None:
         self._session = session
         # Keep the model alive: the session borrows its memory.
@@ -825,6 +827,7 @@ class GgufTranscriber:
         self._words = words
         self._clean = clean_transcript
         self._truncated = truncated
+        self._readback = readback
 
     @property
     def variant(self) -> str:
@@ -837,6 +840,11 @@ class GgufTranscriber:
     def cancel(self) -> None:
         """Abort the running decode; transcribe() raises ``Aborted``."""
         self._session.cancel()
+
+    def prepare(self) -> None:
+        """Read model pages that Linux dropped back while the user speaks."""
+        if self._readback is not None:
+            self._readback.start()
 
     def transcribe(
         self, samples: np.ndarray, rate: int, language: str | None = None
@@ -863,6 +871,8 @@ class GgufTranscriber:
                 transcript_style=style,
             )
             text = (result.text or "").strip()
+            if self._readback is not None:
+                self._readback.learn()
         except Exception as err:  # noqa: BLE001 - re-raised unless truncated
             if self._truncated is None or not isinstance(err, self._truncated):
                 raise
@@ -998,6 +1008,7 @@ def _load_gguf_recognizer(
         clean_transcript,
         model=model,
         truncated=transcribe_cpp.errors.OutputTruncated,
+        readback=ReadBack(model_file),
     )
 
 
