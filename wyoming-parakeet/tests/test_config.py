@@ -26,9 +26,9 @@ def _toml_version(path: Path) -> str:
 
 def test_version_agrees_across_config_module_and_pyproject() -> None:
     config = yaml.safe_load((_ROOT / "config.yaml").read_text())
-    assert config["version"] == "0.17.1"
-    assert __version__ == "0.17.1"
-    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.17.1"
+    assert config["version"] == "0.18.0"
+    assert __version__ == "0.18.0"
+    assert _toml_version(_ROOT.parent / "pyproject.toml") == "0.18.0"
 
 
 def test_config_option_order_schema_ports_and_watchdog() -> None:
@@ -92,7 +92,7 @@ def test_config_option_order_schema_ports_and_watchdog() -> None:
     assert config["schema"]["variant"] == (
         "list(tdt-int8|ctc-int8|tdt-fp32|ctc-fp32|parakeet-v3-int8|canary-int8"
         "|nemotron-int8|cohere-nano-int8|cohere-nano-q4km|cohere-nano-q4ks"
-        "|cohere-nano-q3km|cohere-nano-q3ks|cohere-nano-q2k)"
+        "|cohere-nano-q3km|cohere-nano-q3ks|cohere-nano-q2k|cohere-2b-q4km|tinyasr)"
     )
 
 

@@ -69,9 +69,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=sorted(VARIANTS),
         default=DEFAULT_VARIANT,
         help=(
-            "110M English (tdt/ctc), parakeet-v3 (25 langs), canary (en/de/es/fr) "
-            "or cohere-nano (14 langs; int8, or smaller GGUF "
-            "q4km/q4ks/q3km/q3ks/q2k)"
+            "110M English (tdt/ctc), parakeet-v3 (25 langs), canary (en/de/es/fr), "
+            "cohere-nano (14 langs; int8 or smaller GGUF q4km/q4ks/q3km/q3ks/q2k), "
+            "cohere-2b-q4km (14 langs, 2B) or tinyasr (8 langs)"
         ),
     )
     parser.add_argument(
@@ -183,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help=(
-            "cohere-nano models only: leave out fillers such as 'uh' "
+            "Cohere models only: leave out fillers such as 'uh' "
             "(--no-clean-transcript keeps them)"
         ),
     )
@@ -418,6 +418,28 @@ def _lock_state(lock: VoiceLock | None) -> str:
     return f"on, enrolling {lock.enrolled_count}/{lock.samples}"
 
 
+def _warn_low_memory(variant: str) -> None:
+    """Warn once when the 2B model starts on a machine with under 4 GB RAM."""
+    if variant != "cohere-2b-q4km":
+        return
+    try:
+        with open("/proc/meminfo", encoding="ascii") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemTotal:"):
+                    total = int(line.split()[1]) * 1024
+                    break
+            else:
+                return
+    except Exception:  # noqa: BLE001 - /proc/meminfo is not always readable
+        return
+    if total < 4 << 30:
+        _LOGGER.warning(
+            "%s needs about 1.5 GB of memory; this machine has only %.1f GB of RAM",
+            variant,
+            total / (1 << 30),
+        )
+
+
 def _pause_cuts_enabled(variant: str, vad: bool, silence_seconds: float) -> bool:
     """Whether silence cutting can help this variant and VAD configuration."""
     from .models import get_variant
@@ -434,6 +456,8 @@ def main(argv: list[str] | None = None) -> int:
         level=getattr(logging, args.log_level),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    _warn_low_memory(args.variant)
 
     from .download import ensure_model
     from .models import load_recognizer
@@ -593,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
         if not callable(getattr(transcriber, "cancel", None)):
             early_reasons.append(
                 f"{args.variant} cannot cancel a running decode "
-                "(use cohere-nano-q4km, -q4ks, -q3km, -q3ks or -q2k)"
+                "(use cohere-nano-q4km, -q4ks, -q3km, -q3ks, -q2k or cohere-2b-q4km)"
             )
         if silence_too_short(args.vad_silence_seconds, args.early_pause_seconds):
             early_reasons.append(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import tarfile
@@ -249,6 +250,8 @@ def test_variant_table_matches_spec() -> None:
         "cohere-nano-q3km",
         "cohere-nano-q3ks",
         "cohere-nano-q2k",
+        "cohere-2b-q4km",
+        "tinyasr",
     }
     assert models.VARIANTS["nemotron-int8"].kind == "streaming"
     assert models.VARIANTS["nemotron-int8"].sha256.startswith("78e2b79f")
@@ -387,6 +390,113 @@ def test_file_set_hash_mismatch_installs_nothing(
         ensure_model(model_dir, "cohere-nano-int8")
 
     assert list(model_dir.iterdir()) == []
+
+
+def test_gz_file_set_installs_only_unpacked_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = b"hello world " * 1000
+    packed = gzip.compress(raw)
+    files = {
+        "en-ru-uk.tzf": (raw, packed),
+        "silero_vad.onnx": (b"vad", gzip.compress(b"vad")),
+    }
+    items = tuple(
+        models.ModelFile(
+            name,
+            hashlib.sha256(gz).hexdigest(),
+            len(data),
+            gz_size_bytes=len(gz),
+        )
+        for name, (data, gz) in files.items()
+    )
+    spec = models.Variant(
+        key="tinyasr",
+        size_bytes=sum(item.gz_size_bytes for item in items),
+        kind="tinyasr",
+        directory="fake-tiny",
+        files_url="https://example.invalid/TinyASR/resolve/abc/models",
+        files=items,
+    )
+    monkeypatch.setitem(models.VARIANTS, "tinyasr", spec)
+    payloads = {name + ".gz": gz for name, (_data, gz) in files.items()}
+    requested = _serve_files(monkeypatch, payloads)
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+
+    target = ensure_model(model_dir, "tinyasr")
+
+    assert target == model_dir / "fake-tiny"
+    assert {p.name for p in target.iterdir()} == set(files)
+    assert (target / "en-ru-uk.tzf").read_bytes() == raw
+    assert (target / "silero_vad.onnx").read_bytes() == b"vad"
+    assert all(url.endswith(".gz") for url in requested)
+    assert not list(model_dir.glob(".files-*"))
+
+    # Ready by unpacked name and size: a restart does not download again.
+    monkeypatch.setattr(
+        download.urllib.request,
+        "urlopen",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("network used")),
+    )
+    assert ensure_model(model_dir, "tinyasr") == target
+
+
+def test_gz_file_set_wrong_hash_installs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = b"some text" * 100
+    packed = gzip.compress(raw)
+    item = models.ModelFile(
+        "en-ru-uk.tzf", "0" * 64, len(raw), gz_size_bytes=len(packed)
+    )
+    spec = models.Variant(
+        key="tinyasr",
+        size_bytes=len(packed),
+        kind="tinyasr",
+        directory="fake-tiny",
+        files_url="https://example.invalid/models",
+        files=(item,),
+    )
+    monkeypatch.setitem(models.VARIANTS, "tinyasr", spec)
+    _serve_files(monkeypatch, {"en-ru-uk.tzf.gz": packed})
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+
+    with pytest.raises(ModelDownloadError, match="SHA-256.*en-ru-uk.tzf.gz"):
+        ensure_model(model_dir, "tinyasr")
+
+    assert list(model_dir.iterdir()) == []
+
+
+def test_gz_file_set_oversized_unpack_is_rejected_and_cleaned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packed = gzip.compress(b"x" * 5000)
+    item = models.ModelFile(
+        "en-ru-uk.tzf",
+        hashlib.sha256(packed).hexdigest(),
+        100,  # declared unpacked size, far below the real 5000 bytes
+        gz_size_bytes=len(packed),
+    )
+    spec = models.Variant(
+        key="tinyasr",
+        size_bytes=len(packed),
+        kind="tinyasr",
+        directory="fake-tiny",
+        files_url="https://example.invalid/models",
+        files=(item,),
+    )
+    monkeypatch.setitem(models.VARIANTS, "tinyasr", spec)
+    _serve_files(monkeypatch, {"en-ru-uk.tzf.gz": packed})
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+
+    with pytest.raises(ModelDownloadError, match="exceeds the expected"):
+        ensure_model(model_dir, "tinyasr")
+
+    assert list(model_dir.iterdir()) == []
+    assert not (model_dir / "fake-tiny").exists()
 
 
 def test_file_set_with_a_path_in_a_name_is_refused(
@@ -565,6 +675,54 @@ def test_every_variant_names_a_licence_with_a_link() -> None:
     pinned = cohere.files_url.split("/resolve/")[1]
     assert cohere.license_url.split("/blob/")[1].startswith(pinned + "/")
     assert cohere.notice_url.split("/blob/")[1].startswith(pinned + "/")
+
+
+def test_cohere_2b_and_tinyasr_metadata() -> None:
+    two_b = models.VARIANTS["cohere-2b-q4km"]
+    nano = models.VARIANTS["cohere-nano-q4km"]
+    assert two_b.kind == "cohere-gguf"
+    assert two_b.languages == nano.languages
+    assert two_b.license == "Apache-2.0"
+    assert two_b.model_url == "https://huggingface.co/CohereLabs/cohere-transcribe-2.0"
+    assert two_b.files_url == (
+        "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf"
+        "/resolve/c5ee570b152bafdede71a08da15a10526d889209"
+    )
+    assert len(two_b.files) == 1
+    item = two_b.files[0]
+    assert item.name == "cohere-transcribe-2.0-Q4_K_M.gguf"
+    assert item.size_bytes == 1_404_711_296 == two_b.size_bytes
+    assert item.sha256 == (
+        "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890"
+    )
+    assert two_b.directory == "cohere-transcribe-2.0-2b-q4km"
+
+    tiny = models.VARIANTS["tinyasr"]
+    assert tiny.kind == "tinyasr"
+    assert tiny.languages == ("en", "de", "fr", "es", "it", "pt", "ru", "uk")
+    assert tiny.license == "Apache-2.0"
+    assert tiny.model_url == "https://huggingface.co/TelegramMessenger/TinyASR"
+    assert tiny.files_url.endswith(
+        "/TelegramMessenger/TinyASR/resolve/"
+        "688bb321efd4609a4ff1378647faba0a6ce4e48e/models"
+    )
+    files = {f.name: f for f in tiny.files}
+    assert set(files) == {
+        "en-ru-uk.tzf",
+        "fr-de.tzf",
+        "en-es-it-pt.tzf",
+        "silero_vad.onnx",
+    }
+    assert files["en-ru-uk.tzf"].size_bytes == 38_257_705
+    assert files["en-ru-uk.tzf"].gz_size_bytes == 33_400_935
+    assert files["fr-de.tzf"].size_bytes == 37_013_290
+    assert files["fr-de.tzf"].gz_size_bytes == 32_274_593
+    assert files["en-es-it-pt.tzf"].size_bytes == 36_923_569
+    assert files["en-es-it-pt.tzf"].gz_size_bytes == 32_201_841
+    assert files["silero_vad.onnx"].size_bytes == 2_204_103
+    assert files["silero_vad.onnx"].gz_size_bytes == 1_936_861
+    assert all(f.download_name.endswith(".gz") for f in files.values())
+    assert tiny.size_bytes == sum(f.gz_size_bytes for f in files.values())
 
 
 def test_configuration_screen_links_every_licence() -> None:

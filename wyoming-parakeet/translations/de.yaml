@@ -10,6 +10,14 @@ configuration:
       (403, 377, 350, 324 und 298 MB statt etwa 610 MB bei einem kurzen Befehl, auf einem PC gemessen); q4km ist die Konvertierung
       der transcribe.cpp-Autoren, die anderen eine Community-Konvertierung, nur auf Englisch kalibriert; q2k ist die kleinste
       und etwas ungenauer.
+      cohere-2b-q4km: das größere Cohere Transcribe 2.0 (2B) als 4-Bit-GGUF-Datei, 14 Sprachen, nutzt die Sprache der
+      Pipeline, etwa 1,5 GB RAM. Auf einem PC: Wortfehler 3,5 % Englisch und 3,0 % Deutsch, 77 ms pro Sekunde
+      Audio mit 4 Threads; etwa 3-mal so lange wie cohere-nano-q4km, gedacht für eine schnellere Maschine als einen Pi 4.
+      tinyasr: Telegram TinyASR (Apache-2.0), 8 Sprachen (en, de, fr, es, it, pt, ru, uk), nutzt die Sprache der
+      Pipeline (keine automatische Erkennung). Etwa 50 MB RAM je geladener Sprachgruppe (en/ru/uk, fr/de, es/it/pt).
+      Auf einem PC: Wortfehler 7,3 % Englisch und 7,6 % Deutsch, 10 ms pro Sekunde Audio mit 4 Threads. Schwächer
+      bei Lärm und seltenen Namen; die Bibliothek ist erst wenige Wochen alt.
+      Weder cohere-2b-q4km noch tinyasr wurden auf einem Raspberry Pi 4 gemessen.
       Geschwindigkeit, Rechenzeit für einen 4-Sekunden-Befehl auf einem PC mit 4 Threads: ctc-* 0,05 s | tdt-* 0,06 s |
       cohere-nano (alle sechs) 0,13-0,17 s | parakeet-v3-int8 0,18 s | canary-int8 0,33 s |
       nemotron-int8 0,57 s, aber verteilt über die Sprechzeit.
@@ -24,6 +32,8 @@ configuration:
       cohere-nano-q3km ist Apache-2.0: https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md |
       cohere-nano-q3ks ist Apache-2.0: https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md |
       cohere-nano-q2k ist Apache-2.0: https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md |
+      cohere-2b-q4km ist Apache-2.0: https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/blob/c5ee570b152bafdede71a08da15a10526d889209/README.md |
+      tinyasr ist Apache-2.0: https://github.com/dkaraush/tinyasr/blob/82df8aaa266baacd80f54f80459028dd24e55b31/LICENSE |
       Alles, auch Bibliotheken: https://github.com/pommersche11b-netizen/ha-pi-asr/blob/main/wyoming-parakeet/THIRD_PARTY_NOTICES.md
   num_threads:
     name: CPU-Threads
@@ -62,7 +72,7 @@ configuration:
       warten; ein Befehl ist dann bis zu vad_silence_seconds minus dieser Pause
       früher fertig. Setzt die Sprachaktivitätserkennung und eines der kleinen
       Cohere-Modelle voraus (cohere-nano-q4km, cohere-nano-q4ks, cohere-nano-q3km,
-      cohere-nano-q3ks, cohere-nano-q2k). Das Ergebnis wird nur verwendet, wenn der
+      cohere-nano-q3ks, cohere-nano-q2k oder cohere-2b-q4km). Das Ergebnis wird nur verwendet, wenn der
       Befehl an dieser Pause endet; sprichst du weiter, wird die Erkennung
       abgebrochen. Jede Pause mitten im Satz kostet dadurch zusätzliche Rechenzeit.
   section_decode:
@@ -176,7 +186,7 @@ configuration:
   clean_transcript:
     name: Bereinigtes Transkript (Cohere)
     description: >-
-      Nur für die cohere-nano-Modelle (cohere-nano-int8, cohere-nano-q4km, cohere-nano-q4ks, cohere-nano-q3km, cohere-nano-q3ks und cohere-nano-q2k). An lässt Füllwörter wie „äh“ weg (empfohlen). Aus behält sie. Wiederholte Wörter bleiben in beiden Fällen.
+      Nur für die cohere-Modelle (cohere-nano-int8, cohere-nano-q4km, cohere-nano-q4ks, cohere-nano-q3km, cohere-nano-q3ks, cohere-nano-q2k und cohere-2b-q4km). An lässt Füllwörter wie „äh“ weg (empfohlen). Aus behält sie. Wiederholte Wörter bleiben in beiden Fällen.
   word_lists:
     name: Wortlisten
     description: >-

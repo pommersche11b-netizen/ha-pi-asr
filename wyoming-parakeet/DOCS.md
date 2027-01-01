@@ -9,14 +9,14 @@ on the CPU through sherpa-onnx (and transcribe.cpp for the Cohere GGUF models) a
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `variant` | see [Models](#models) | `tdt-int8` | Which model to run. |
-| `clean_transcript` | bool | `true` | Only for the `cohere-nano` models (`cohere-nano-int8`, `cohere-nano-q4km`, `cohere-nano-q4ks`, `cohere-nano-q3km`, `cohere-nano-q3ks`, `cohere-nano-q2k`): leave out fillers such as "uh" (Cohere's *clean* mode). Off keeps them (*verbatim*). Repeated words stay either way. Other models ignore it. |
+| `clean_transcript` | bool | `true` | Only for the Cohere models (`cohere-nano-int8`, the five `cohere-nano-*` GGUF files and `cohere-2b-q4km`): leave out fillers such as "uh" (Cohere's *clean* mode). Off keeps them (*verbatim*). Repeated words stay either way. Other models ignore it. |
 | `word_lists` | bool | `true` | Names the model gets wrong (brands, people, rooms), edited under **Open Web UI** → **Words**; boosted while decoding and fixed in the transcript. Makes decoding slower: on a Pi 4 `tdt-int8` took about 2.5 times as long; on a PC about 50 % more, 20-30 % with `parakeet-v3-int8`. See [Word lists](#word-lists). |
 | `num_threads` | int 1–16 | `4` | CPU threads for the model (sherpa-onnx or transcribe.cpp). 4 is right for a Pi 4; lower it if Home Assistant gets starved. |
 | `max_seconds` | int 5–300 | `30` | Longest accepted utterance, counted in **audio** seconds. At 0.2x real time a 30 s cap is 150 s of wall time. When it is reached, what arrived is transcribed. |
 | `vad` | bool | `true` | Detect the end of speech in this add-on instead of in Home Assistant. See [Voice activity detection](#voice-activity-detection). |
 | `vad_silence_seconds` | float 0.1–5 | `0.7` | With `vad` on: seconds of silence that end a command. Raise to about 1.0 if commands get cut off in pauses. |
 | `vad_threshold` | float 0.1–0.95 | `0.5` | With `vad` on: how sure Silero must be that someone is speaking. Raise it for a noisy or hissy microphone. Values above about 0.6 can miss soft words and cut commands off. |
-| `early_decode` | bool | `false` | With `vad` on and a `cohere-nano` GGUF model: start decoding at the first `early_pause_seconds` pause (default 0.3 s), saving up to `vad_silence_seconds - early_pause_seconds` s per command. See [Early decode](#early-decode). |
+| `early_decode` | bool | `false` | With `vad` on and a Cohere GGUF model (`cohere-nano-*` or `cohere-2b-q4km`): start decoding at the first `early_pause_seconds` pause (default 0.3 s), saving up to `vad_silence_seconds - early_pause_seconds` s per command. See [Early decode](#early-decode). |
 | `section_decode` | bool | `false` | With `early_decode` on: keep pauses of at least `section_pause_seconds` (default 0.5 s) after at least `section_min_seconds` (default 4 s) of speech as finished sections and decode only the rest later. See [Section decode](#section-decode). |
 | `early_pause_seconds` | float 0.2–3 | `0.3` | With `early_decode` on: seconds of silence that start the early decode. Lower starts sooner but throws away more starts; raise it for fewer wasted starts. |
 | `early_threshold` | float 0.1–0.95, empty = auto | unset (follows `vad_threshold`) | With `early_decode` on: Silero threshold of the early pause. Higher finds pauses in noise more easily but may treat soft words as a pause; the text stays safe (resumed speech is decoded, the tail check still runs). |
@@ -43,12 +43,14 @@ on the CPU through sherpa-onnx (and transcribe.cpp for the Cohere GGUF models) a
 | `tdt-fp32`, `ctc-fp32` | English | ~450 MB | more | Full precision; rarely worth it on a Pi. |
 | `parakeet-v3-int8` | 25 European languages | 487 MB | ~920 MB | Detects the spoken language itself. About 3x slower than `tdt-int8` on a PC. |
 | `canary-int8` | English, German, Spanish, French | 154 MB | ~430 MB | Uses the Assist pipeline's language. About 5.5x slower than `tdt-int8` on a PC. |
-| `cohere-nano-int8` | 14 languages (see below) | 518 MB | ~610 MB | Cohere Transcribe 2.0 Nano, 8-bit. Uses the Assist pipeline's language. About 2.5x slower than `tdt-int8` on a PC (not yet measured on a Pi 4). |
+| `cohere-nano-int8` | 14 languages (see below) | 518 MB | ~610 MB | Cohere Transcribe 2.0 Nano, 8-bit. Uses the Assist pipeline's language. About 2.5x slower than `tdt-int8` on a PC. |
 | `cohere-nano-q4km` | 14 languages (see below) | 335 MB | 403 MB | The same model as a 4-bit GGUF file, run by transcribe.cpp instead of sherpa-onnx. Less memory than `cohere-nano-int8` (see below). |
 | `cohere-nano-q4ks` | 14 languages (see below) | 307 MB | 377 MB | The same model as a smaller 4-bit GGUF file (community conversion, calibrated on English only). Uses transcribe.cpp. |
 | `cohere-nano-q3km` | 14 languages (see below) | 279 MB | 350 MB | The same model as a 3-bit GGUF file (community conversion, calibrated on English only). Uses transcribe.cpp. |
 | `cohere-nano-q3ks` | 14 languages (see below) | 252 MB | 324 MB | The same model as a smaller 3-bit GGUF file (community conversion, calibrated on English only). Uses transcribe.cpp. |
 | `cohere-nano-q2k` | 14 languages (see below) | 224 MB | 298 MB | The same model as a 2-bit GGUF file, the smallest variant (community conversion, calibrated on English only). Slightly less accurate. Uses transcribe.cpp. |
+| `cohere-2b-q4km` | 14 languages (see below) | 1.4 GB | ~1.5 GB (PC) | Cohere Transcribe 2.0 (2B) as a 4-bit GGUF file, run by transcribe.cpp. Uses the pipeline's language. About 3x slower than `cohere-nano-q4km` on a PC; meant for a faster machine than a Pi 4. Not timed on a Pi 4. |
+| `tinyasr` | 8 languages (see below) | 100 MB (gzip) | ~50 MB per loaded language pack (PC) | Telegram TinyASR, a Rust library called through its C API. Uses the pipeline's language (no detection). Not timed on a Pi 4. |
 | `nemotron-int8` | English | 464 MB | ~950 MB | Streaming: transcribes while you speak. About 9x the compute of `tdt-int8`; **too slow for a Pi 4** (see below). |
 
 ### Speed
@@ -72,6 +74,33 @@ Decode time on a PC (server CPU, 4 threads, word lists off), median of repeated 
 | `canary-int8` | 0.33 s | 1.1 s | about 5.5x |
 | `nemotron-int8` | 0.57 s | 1.6 s | about 9x, spread over the time you speak |
 
+Word error rate and decode time per second of audio on a PC (100 FLEURS clips each for English and
+German, 4 threads; `cohere-2b-q4km`: 60 clips). Only these numbers were measured; neither
+`tinyasr` nor `cohere-2b-q4km` has been timed on a Raspberry Pi 4.
+
+| `variant` | Word error, English | Word error, German | ms per second of audio (PC) |
+|---|---|---|---|
+| `tinyasr` | 7.3 % | 7.6 % | 10 |
+| `tdt-int8` | 8.1 % | English only | 12 |
+| `cohere-nano-q4km` | 4.3 % | 3.8 % | 25 |
+| `parakeet-v3-int8` | not run | 8.0 % | 35 |
+| `cohere-2b-q4km` | 3.5 % | 3.0 % | 77 |
+
+`cohere-2b-q4km` takes about 3 times as long as `cohere-nano-q4km`, so it is meant for a faster
+machine than a Pi 4. Memory on the PC: `tinyasr` about 50 MB per loaded language pack;
+`cohere-2b-q4km` about 1.5 GB.
+
+Short commands are harder than long sentences. Of 30 spoken by computer voices (15 commands, two
+voices per language), this many came back word for word. One German voice was poor, so compare the
+models, not the languages:
+
+| `variant` | English, quiet | English, noisy | German, quiet | German, noisy |
+|---|---|---|---|---|
+| `cohere-2b-q4km` | 30 | 30 | 21 | 20 |
+| `cohere-nano-q4km` | 30 | 29 | 18 | 16 |
+| `tdt-int8` | 26 | 26 | – | – |
+| `tinyasr` | 26 | 22 | 14 | 13 |
+
 Decode time on a real Raspberry Pi 4 (4 threads, median, from one user's log):
 
 | `variant` | Per second of audio | Commands |
@@ -83,8 +112,8 @@ Decode time on a real Raspberry Pi 4 (4 threads, median, from one user's log):
 | `cohere-nano-q2k` | 0.75 s | 1 |
 
 So a 3.5 second command takes about 0.9 s with `tdt-int8` and word lists off. Rows with few
-commands are rough, and the Cohere time also depends on how many words are said. No other model
-has been timed on a Pi 4 yet. The PC
+commands are rough, and the Cohere time also depends on how many words are said. Other models,
+including `tinyasr` and `cohere-2b-q4km`, have not been timed on a Pi 4. The PC
 factors are only a rough guide there, because the two CPUs differ: in Pi 4 emulation the Cohere
 GGUF files took about twice as long as `cohere-nano-int8`, while on the PC they are as fast or
 faster. The log line of every command shows your own numbers (`decode … ms`,
@@ -95,8 +124,8 @@ Memory of `cohere-nano-q3km` as Home Assistant showed it on the same Pi 4 (4 GB)
 it levelled off after about 20 commands. Home Assistant can also count files that Linux keeps
 cached, so the same settings can show a few percent more after another restart.
 
-**When the system needs the memory.** The small Cohere models (`cohere-nano-q4km`, `-q4ks`, `-q3km`,
-`-q3ks` and `-q2k`) are not copied into the add-on's own memory: Linux keeps the model file cached and
+**When the system needs the memory.** The Cohere GGUF models (`cohere-nano-q4km`, `-q4ks`, `-q3km`,
+`-q3ks`, `-q2k` and `cohere-2b-q4km`) are not copied into the add-on's own memory: Linux keeps the model file cached and
 may drop it when something else needs the memory. The next command then has to read it from disk
 again. The add-on notices this when a command starts and reads the missing parts back while you
 speak, unless there is too little free memory for them. On a PC with a disk slowed to about 38 MB/s, like an SD card, the answer to a 4 s command came
@@ -118,6 +147,8 @@ clickable, and the log prints them when a download starts):
 | `cohere-nano-q3km` | Apache-2.0 | <https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md> |
 | `cohere-nano-q3ks` | Apache-2.0 | <https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md> |
 | `cohere-nano-q2k` | Apache-2.0 | <https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md> |
+| `cohere-2b-q4km` | Apache-2.0 | <https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/blob/c5ee570b152bafdede71a08da15a10526d889209/README.md> |
+| `tinyasr` | Apache-2.0 | <https://github.com/dkaraush/tinyasr/blob/82df8aaa266baacd80f54f80459028dd24e55b31/LICENSE> |
 
 `parakeet-v3-int8` languages: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian,
 Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish,
@@ -147,12 +178,37 @@ command was about 610 MB for `cohere-nano-int8`, 403 MB for `cohere-nano-q4km`, 
 for `cohere-nano-q2k`; with 30 seconds of speech the earlier measurements were 970, 600 and
 570 MB for int8, q4km and q4ks. On a PC the GGUF files decode as fast as
 int8 or slightly faster (see [Speed](#speed)). Emulating a Pi 4 CPU, they took about twice as
-long as int8; q3ks was slightly slower than q4km and q2k slower still, but nobody has timed
-them on a real Pi 4 yet. `cohere-nano-q2k` is the smallest and slightly less accurate. The GGUF files are downloaded as single
-files and run through transcribe.cpp (instead of sherpa-onnx); `cohere-nano-q4km` is the
-transcribe.cpp authors' own conversion, the other four a community conversion calibrated on
-English only. All are Apache-2.0. For a Pi 4, `cohere-nano-int8` is still the safer choice
-until the smaller files have been timed on one.
+long as int8; q3ks was slightly slower than q4km and q2k slower still. On a real Pi 4 the
+smaller files have run: `cohere-nano-q4km` took 0.78 s, `cohere-nano-q2k` 0.75 s and
+`cohere-nano-q3km` 0.92 s per second of audio (see [Speed](#speed)); `cohere-nano-q4ks` and
+`cohere-nano-q3ks` have not been timed there. `cohere-nano-q2k` is the smallest and slightly
+less accurate. The GGUF files are downloaded as single files and run through transcribe.cpp
+(instead of sherpa-onnx); `cohere-nano-q4km` is the transcribe.cpp authors' own conversion, the
+other four a community conversion calibrated on English only. All are Apache-2.0.
+
+**`cohere-2b-q4km`** is the larger Cohere Transcribe 2.0 (2B) model, also Apache-2.0 and using
+the same 14 languages and pipeline language as `cohere-nano-int8`. The download is the 1.4 GB
+`cohere-transcribe-2.0-Q4_K_M.gguf` file, run by transcribe.cpp; on a PC it used about 1.5 GB of
+memory, had word errors of 3.5 % English and 3.0 % German, and took 77 ms per second of audio
+with 4 threads. That is about 3 times as long as `cohere-nano-q4km`, so `cohere-2b-q4km` is meant
+for a faster machine than a Pi 4. It has not been timed on a Raspberry Pi 4. Early decode, section
+decode, pause cutting and `clean_transcript` work as for the nano GGUF models. Licence and model
+card: [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0),
+converted by the transcribe.cpp authors
+([handy-computer/cohere-transcribe-2.0-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/tree/c5ee570b152bafdede71a08da15a10526d889209)).
+
+**`tinyasr`** is Telegram TinyASR (Apache-2.0, Rust library called through its C API) for English,
+German, French, Spanish, Italian, Portuguese, Russian and Ukrainian. It needs the pipeline
+language (it does not detect the language): en/ru/uk share one pack, fr/de another and es/it/pt a
+third; the English pack is loaded at startup and another pack is loaded on first use (~50 MB
+each; memory on a PC about 50 MB per loaded pack). On a PC it had word errors of 7.3 % English
+and 7.6 % German and took 10 ms per second of audio with 4 threads. Limits: it needs the pipeline
+language, noise and rare names are weaker, and the library is only weeks old. Word list fixes
+apply, but there is no context biasing, and `early_decode`/`section_decode` cannot cancel a
+running decode, so they are not available for it. It has not been timed on a Raspberry Pi 4.
+Source: [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr/tree/82df8aaa266baacd80f54f80459028dd24e55b31),
+models from
+[TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR/tree/688bb321efd4609a4ff1378647faba0a6ce4e48e).
 
 **`nemotron-int8`** (NVIDIA Nemotron Speech Streaming 0.6B, 560 ms chunks) decodes each
 half second of audio as it arrives, so the transcript is ready about 0.15 s after you stop
@@ -229,7 +285,7 @@ all: the outcome is `silence` and the transcript is empty. The log warning
 `no audible speech` uses the same level.
 
 **Long pauses (Cohere).** Cohere's decoder gets slower with longer audio, so for the
-`cohere-nano` models the add-on also cuts long pauses before the decode. This runs when `vad`
+Cohere GGUF models (`cohere-nano-*` and `cohere-2b-q4km`) the add-on also cuts long pauses before the decode. This runs when `vad`
 is off, or when `vad_silence_seconds` is above 1.8 s. Silero VAD finds the speech; pauses
 longer than 1.8 s are shortened to 0.5 s after the speech and 0.5 s before the next speech.
 Shorter pauses stay, and quiet words outside the detected speech are kept with the same
@@ -260,9 +316,9 @@ cancelled and thrown away. If the command ends there, its text is used, and the 
 0.3 s), up to 0.7 s with `vad_silence_seconds` 1.0. A command that decodes faster than that saves only
 its decode time.
 
-- It needs `vad` and a small Cohere model: `cohere-nano-q4km`, `-q4ks`, `-q3km`, `-q3ks` or
-  `-q2k`. The other models cannot stop a decode once it runs. With any other setup the log
-  says why it stays off.
+- It needs `vad` and a Cohere GGUF model: `cohere-nano-q4km`, `-q4ks`, `-q3km`, `-q3ks`,
+  `-q2k` or `cohere-2b-q4km`. The other models cannot stop a decode once it runs. With any
+  other setup the log says why it stays off.
 - It does not change the accuracy. The same model runs, and the early text is used only if it
   covers everything the normal decode would have heard; otherwise the command is decoded as usual.
   If the pause is followed by a sound that the normal decode keeps, a second, more sensitive
@@ -279,7 +335,7 @@ its decode time.
   speech`, `speech began earlier`, `another command needed the CPU`, `no time to start`, `early
   decode failed` and `the command ended without a detected pause`.
 
-Not yet measured on a real Pi 4. On a PC with a workload imitating a Pi 4 (`cohere-nano-q3km`,
+Early decode has run on a real Pi 4 and works; no timing figures are recorded here. On a PC with a workload imitating a Pi 4 (`cohere-nano-q3km`,
 1.0 s of silence), answers came about 0.6 s sooner on average, with the same text. The gain is a
 little below the `saved` figure in the log because voice detection and the early start share the CPU.
 
@@ -300,7 +356,8 @@ Tuning:
 `section_pause_seconds` (default 0.5 s) after at least `section_min_seconds` (default 4 s) of speech,
 the early decode is kept as a finished section of the command instead of being thrown away, and only
 the audio after that pause is decoded later. This helps longer dictation: the text before the pause
-is already done while you keep talking. It needs `early_decode` on, a `cohere-nano` GGUF model and
+is already done while you keep talking. It needs `early_decode` on, a Cohere GGUF model
+(`cohere-nano-*` or `cohere-2b-q4km`) and
 `vad_silence_seconds` above the effective section pause plus 0.1 s (above 0.6 s with the defaults).
 With a `vad_silence_seconds` at or below that, the log says why it stays off.
 
@@ -333,7 +390,7 @@ With a `vad_silence_seconds` at or below that, the log says why it stays off.
   `2 sections done while you spoke` (or `1 section done while you spoke`). Decode time,
   decoded seconds and speed are the sums over all pieces.
 
-Not yet measured on a real Pi 4. With decoding slowed to 0.8 s per second of audio on a PC and
+Section decode has run on a real Pi 4 and works; no timing figures are recorded here. With decoding slowed to 0.8 s per second of audio on a PC and
 1 s of silence, 14 English dictations of two sentences were answered 6.3 s after the end on
 average instead of 15.7 s with `early_decode` alone.
 
@@ -409,7 +466,8 @@ room names) on the **Words** page (**Open Web UI** → **Words**, or the sidebar
 ways: the decoder is boosted towards them for `tdt-*`, `parakeet-v3-int8` and `nemotron-int8`
 (transducer and streaming models), and the spelling is fixed in the finished transcript for
 every model, including `ctc-*`, `canary-int8`, `cohere-nano-int8`, `cohere-nano-q4km`,
-`cohere-nano-q4ks`, `cohere-nano-q3km`, `cohere-nano-q3ks` and `cohere-nano-q2k`. Those
+`cohere-nano-q4ks`, `cohere-nano-q3km`, `cohere-nano-q3ks`, `cohere-nano-q2k` and
+`cohere-2b-q4km`, plus `tinyasr`. Those
 non-boosting models get spelling fixes only; choose `tdt-int8` or
 `parakeet-v3-int8` for full effect.
 Turning `word_lists` off disables both (faster decoding); the page still lets you
@@ -532,6 +590,8 @@ Measured on a Raspberry Pi 4 (about 1.5 MB/s download):
 | `cohere-nano-q3km` | 266 MB | about 3 minutes (estimate) |
 | `cohere-nano-q3ks` | 240 MB | about 3 minutes (estimate) |
 | `cohere-nano-q2k` | 214 MB | about 2–3 minutes (estimate) |
+| `cohere-2b-q4km` | 1.4 GB | about 15 minutes (estimate) |
+| `tinyasr` | 96 MB (gzip) | about 1–2 minutes (estimate) |
 | `parakeet-v3-int8` | 465 MB | about 6 minutes |
 
 The **Log** tab shows progress every 5 % (and at least every 30 s), with the current and
@@ -641,7 +701,7 @@ transcript (2.8s audio in 2.9s wall, 0.97x, decode 410 ms, 146 ms per audio seco
   `word list: 'old' -> 'new'`. The startup log says whether word lists are on and how many
   words this model cannot boost.
 - **the system had dropped the model from memory**: Linux needed the memory and the model (one of the
-  small Cohere models) had to be read from disk again, for example
+  Cohere GGUF models) had to be read from disk again, for example
   `read 268 of 268 MB back from disk in 7.0 s`. That command may take longer. If you see it often,
   the device is short of memory: stop add-ons you do not need, or choose a smaller model.
   Less than 8 MB is not logged.
@@ -723,8 +783,9 @@ Other entries:
 - **Out of memory on a Pi with 1 GB**: use `variant: ctc-int8` and `num_threads: 2`.
   `parakeet-v3-int8` needs about 1 GB on its own; use a 4 GB Pi or `canary-int8`.
 - **Wrong language**: `tdt-*` and `ctc-*` are English-only. Use `parakeet-v3-int8`,
-  `canary-int8` or one of the `cohere-nano` models (`cohere-nano-int8`, `cohere-nano-q4km`,
-  `cohere-nano-q4ks`, `cohere-nano-q3km`, `cohere-nano-q3ks`, `cohere-nano-q2k`), then reload
+  `canary-int8`, `cohere-2b-q4km`, `tinyasr` or one of the `cohere-nano` models
+  (`cohere-nano-int8`, `cohere-nano-q4km`, `cohere-nano-q4ks`, `cohere-nano-q3km`,
+  `cohere-nano-q3ks`, `cohere-nano-q2k`), then reload
   the integration (see [Models](#models)).
 - **Commands get cut off mid-sentence with `vad` on**: raise `vad_silence_seconds` (try 1.0);
   see [Commands are cut off or come back empty](#commands-are-cut-off-or-come-back-empty).

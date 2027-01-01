@@ -8,10 +8,13 @@ paths, ``..`` components, links and device nodes.
 Models published as plain files (the Cohere variants) are fetched one file at a
 time from a URL pinned to a commit, each hashed as it arrives, into a staging
 directory that only becomes the model directory once every file has verified.
+Gzip file sets (TinyASR) are hashed compressed, unpacked bounded to the
+declared size, and kept only as the unpacked files.
 """
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import http.client
 import logging
@@ -119,14 +122,42 @@ def _prune_stale(root: Path) -> None:
 
 
 def _file_url(variant: Variant, item: ModelFile) -> str:
-    return f"{variant.files_url}/{item.name}"
+    return f"{variant.files_url}/{item.download_name}"
+
+
+def _unpack_gz(source: Path, destination: Path, expected: int, label: str) -> None:
+    """Decompress ``source`` to ``destination``, bounded to ``expected`` bytes."""
+    total = 0
+    try:
+        with gzip.open(source, "rb") as packed, open(destination, "wb") as out:
+            while True:
+                block = packed.read(_CHUNK)
+                if not block:
+                    break
+                total += len(block)
+                if total > expected:
+                    raise ModelDownloadError(
+                        f"{label}: unpacked data exceeds the expected {expected} bytes"
+                    )
+                out.write(block)
+    except ModelDownloadError:
+        destination.unlink(missing_ok=True)
+        raise
+    except (OSError, EOFError) as err:
+        destination.unlink(missing_ok=True)
+        raise ModelDownloadError(f"{label}: cannot unpack: {err}") from err
+    if total != expected:
+        destination.unlink(missing_ok=True)
+        raise ModelDownloadError(
+            f"{label}: unpacked size {total} bytes, expected {expected}"
+        )
 
 
 def _install_files(variant: Variant, destination: Path) -> None:
     """Fetch every file of ``variant`` into a staging directory, then move it in."""
     staging = Path(tempfile.mkdtemp(prefix=".files-", dir=destination.parent))
     try:
-        total = sum(item.size_bytes for item in variant.files)
+        total = sum(item.download_size_bytes for item in variant.files)
         progress = Progress(_LOGGER, f"download {variant.key}", total)
         for item in variant.files:
             if (
@@ -135,13 +166,17 @@ def _install_files(variant: Variant, destination: Path) -> None:
                 or Path(item.name).name != item.name
             ):
                 raise ModelDownloadError(f"unsafe file name: {item.name!r}")
+            fetched = staging / item.download_name
             _fetch(
                 _file_url(variant, item),
-                staging / item.name,
+                fetched,
                 item.sha256,
-                item.name,
+                item.download_name,
                 progress,
             )
+            if item.gz_size_bytes:
+                _unpack_gz(fetched, staging / item.name, item.size_bytes, item.name)
+                fetched.unlink(missing_ok=True)
         progress.finish("complete")
         _LOGGER.info(
             "download %s: %d files, SHA-256 verified", variant.key, len(variant.files)

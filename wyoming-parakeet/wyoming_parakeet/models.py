@@ -1,12 +1,13 @@
 """Model variants, file discovery and the sherpa-onnx recognizer wrapper.
 
 Variants are sherpa-onnx exports of NVIDIA NeMo models: Parakeet TDT-CTC 110M
-(English, transducer or CTC head), Parakeet TDT 0.6B v3 (25 European languages)
-Canary 180M Flash (en/de/es/fr) and Cohere Transcribe 2.0 Nano (14 languages,
-8-bit).  Files are located by glob so fp32 and int8 archives, whose
-internal names differ only by the ``.int8`` infix, need no hardcoded paths.  The
-Cohere variants are plain Hugging Face file sets, pinned to one commit; the
-GGUF variants run through transcribe.cpp instead of sherpa-onnx.
+(English, transducer or CTC head), Parakeet TDT 0.6B v3 (25 European languages),
+Canary 180M Flash (en/de/es/fr) and Cohere Transcribe 2.0 (Nano, 14 languages,
+and the larger 2B model).  TinyASR is a Rust library called through its C API.
+Files are located by glob so fp32 and int8 archives, whose internal names
+differ only by the ``.int8`` infix, need no hardcoded paths.  The Cohere
+variants are plain Hugging Face file sets, pinned to one commit; the GGUF
+variants run through transcribe.cpp instead of sherpa-onnx.
 """
 
 from __future__ import annotations
@@ -35,11 +36,25 @@ _RELEASE_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-mod
 
 @dataclass(frozen=True)
 class ModelFile:
-    """One file of a model that is published as a set of files, not an archive."""
+    """One file of a model that is published as a set of files, not an archive.
+
+    If ``gz_size_bytes`` is non-zero the download is ``<name>.gz`` (checked
+    against ``sha256`` and ``gz_size_bytes``) and is unpacked to ``name`` with
+    the unpacked size ``size_bytes``.
+    """
 
     name: str
     sha256: str
     size_bytes: int
+    gz_size_bytes: int = 0
+
+    @property
+    def download_name(self) -> str:
+        return f"{self.name}.gz" if self.gz_size_bytes else self.name
+
+    @property
+    def download_size_bytes(self) -> int:
+        return self.gz_size_bytes or self.size_bytes
 
 
 _CC_BY_4 = "https://creativecommons.org/licenses/by/4.0/legalcode"
@@ -396,6 +411,81 @@ VARIANTS: dict[str, Variant] = {
         license_url=(
             "https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated"
             "-GGUF/blob/d2566ed5d4be81ac640858cef226563ffde21699/README.md"
+        ),
+    ),
+    "cohere-2b-q4km": Variant(
+        key="cohere-2b-q4km",
+        size_bytes=1_404_711_296,
+        kind="cohere-gguf",
+        directory="cohere-transcribe-2.0-2b-q4km",
+        files_url=(
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf"
+            "/resolve/c5ee570b152bafdede71a08da15a10526d889209"
+        ),
+        files=(
+            ModelFile(
+                "cohere-transcribe-2.0-Q4_K_M.gguf",
+                "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+                1_404_711_296,
+            ),
+        ),
+        model_name="cohere-transcribe-2.0",
+        model_url="https://huggingface.co/CohereLabs/cohere-transcribe-2.0",
+        model_version="2.0-q4km",
+        display_name="cohere-transcribe-2.0-2b-q4km",
+        languages=_COHERE_LANGUAGES,
+        vendor="Cohere Labs",
+        license="Apache-2.0",
+        license_url=(
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf"
+            "/blob/c5ee570b152bafdede71a08da15a10526d889209/README.md"
+        ),
+    ),
+    "tinyasr": Variant(
+        key="tinyasr",
+        size_bytes=99_814_230,
+        kind="tinyasr",
+        directory="tinyasr",
+        files_url=(
+            "https://huggingface.co/TelegramMessenger/TinyASR"
+            "/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models"
+        ),
+        files=(
+            ModelFile(
+                "en-ru-uk.tzf",
+                "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+                38_257_705,
+                gz_size_bytes=33_400_935,
+            ),
+            ModelFile(
+                "fr-de.tzf",
+                "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226",
+                37_013_290,
+                gz_size_bytes=32_274_593,
+            ),
+            ModelFile(
+                "en-es-it-pt.tzf",
+                "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+                36_923_569,
+                gz_size_bytes=32_201_841,
+            ),
+            ModelFile(
+                "silero_vad.onnx",
+                "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+                2_204_103,
+                gz_size_bytes=1_936_861,
+            ),
+        ),
+        model_name="tinyasr",
+        model_url="https://huggingface.co/TelegramMessenger/TinyASR",
+        model_version="82df8aaa",
+        display_name="tinyasr",
+        languages=("en", "de", "fr", "es", "it", "pt", "ru", "uk"),
+        vendor="Telegram",
+        license="Apache-2.0",
+        license_url=(
+            "https://github.com/dkaraush/tinyasr/blob/"
+            "82df8aaa266baacd80f54f80459028dd24e55b31/LICENSE"
         ),
     ),
 }
@@ -1031,6 +1121,14 @@ def load_recognizer(
     if spec.kind == "cohere-gguf":
         return _load_gguf_recognizer(
             directory, variant, num_threads, clean_transcript, words
+        )
+    if spec.kind == "tinyasr":
+        if words is not None:
+            words.set_booster(None)
+        from .tinyasr import TinyAsrTranscriber
+
+        return TinyAsrTranscriber(
+            directory, variant, num_threads=num_threads, words=words
         )
     tokens = directory / "tokens.txt"
     if not tokens.is_file():

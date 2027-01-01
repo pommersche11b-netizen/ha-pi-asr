@@ -5,6 +5,7 @@ sources below, each pinned by SHA-256 (and, for Hugging Face file sets, by commi
 page links every licence and notice file those sources publish. Where a source publishes
 no NOTICE file, it says so.
 
+
 Licence of this add-on's own code: MIT, see [`LICENSE`](https://github.com/pommersche11b-netizen/ha-pi-asr/blob/main/LICENSE).
 
 ## Speech-to-text models (the `variant` option)
@@ -81,6 +82,37 @@ Licence of this add-on's own code: MIT, see [`LICENSE`](https://github.com/pomme
   only. This add-on does not modify them further.
 - Licence text: [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt)
 
+### Cohere Transcribe 2.0 (2B), GGUF (Apache-2.0)
+
+| `variant` | Files downloaded | Model card |
+|---|---|---|
+| `cohere-2b-q4km` | [handy-computer/cohere-transcribe-2.0-gguf](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/tree/c5ee570b152bafdede71a08da15a10526d889209) (pinned commit `c5ee570`, `cohere-transcribe-2.0-Q4_K_M.gguf`) | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) |
+
+- Original model: © Cohere / Cohere Labs, Apache-2.0.
+- Licence of the conversion (Apache-2.0): the
+  [handy-computer README](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/blob/c5ee570b152bafdede71a08da15a10526d889209/README.md)
+  states the licence; the repository publishes no separate NOTICE file.
+- Changes: the weights were converted to GGUF and quantised to Q4_K_M by the transcribe.cpp
+  authors. This add-on does not modify them further.
+- Licence text: [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt)
+
+### Telegram TinyASR (Apache-2.0)
+
+| `variant` | Files downloaded | Library | Model source |
+|---|---|---|---|
+| `tinyasr` | `models/` at commit `688bb32`: `en-ru-uk.tzf.gz`, `fr-de.tzf.gz`, `en-es-it-pt.tzf.gz`, `silero_vad.onnx.gz` | [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr/tree/82df8aaa266baacd80f54f80459028dd24e55b31) at commit `82df8aa` | [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR/tree/688bb321efd4609a4ff1378647faba0a6ce4e48e) |
+
+- Licence of the models and library (Apache-2.0):
+  [`LICENSE`](https://github.com/dkaraush/tinyasr/blob/82df8aaa266baacd80f54f80459028dd24e55b31/LICENSE);
+  the repositories publish no separate NOTICE file. The model packs are downloaded gzipped
+  and unpacked on first start; the add-on does not modify them.
+- The model packs include a Silero VAD ONNX file (MIT, © Silero Team; see the
+  [Silero VAD licence](https://github.com/snakers4/silero-vad/blob/master/LICENSE)) for the
+  library's internal speech detection; the add-on uses its own VAD copy separately.
+- The library source is compiled into `libtinyasr.so` for x86_64 and aarch64 in this add-on's
+  image; source, build script and licence are in `native/tinyasr/`.
+- Licence text: [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt)
+
 ## Models for optional features
 
 | Used for | Model | Licence | Source |
@@ -96,6 +128,7 @@ Licence of this add-on's own code: MIT, see [`LICENSE`](https://github.com/pomme
 | [transcribe-cpp](https://pypi.org/project/transcribe-cpp/0.6.0/) 0.6.0 (with `transcribe-cpp-native`) | MIT: [`LICENSE`](https://github.com/handy-computer/transcribe.cpp/blob/main/LICENSE) (© 2026 The transcribe.cpp authors); this add-on's image replaces the wheel's `libtranscribe.so` with a modified build of 0.6.0 (accepts Q2_K and Q3_K weights; source, patch and licence in [`native/transcribe-cpp`](https://github.com/pommersche11b-netizen/ha-pi-asr/tree/main/wyoming-parakeet/native/transcribe-cpp)); the wheel bundles [`ggml`](https://github.com/ggml-org/ggml) (MIT, © 2023–2026 The ggml authors), [`miniz`](https://github.com/richgel999/miniz) (MIT, © 2013-2014 RAD Game Tools and Valve Software, © 2010-2014 Rich Geldreich) and [`Silero VAD`](https://github.com/snakers4/silero-vad) (MIT, © Silero Team), each with its licence file in the `dist-info` directory |
 | [wyoming](https://github.com/OHF-Voice/wyoming) 1.12.0 | MIT: [`LICENSE.md`](https://github.com/OHF-Voice/wyoming/blob/v1.12.0/LICENSE.md) (© 2023 Michael Hansen) |
 | [NumPy](https://github.com/numpy/numpy) 2.4.6 | BSD-3-Clause and bundled components: [`LICENSE.txt`](https://github.com/numpy/numpy/blob/v2.4.6/LICENSE.txt) |
+| [tinyasr](https://github.com/dkaraush/tinyasr/tree/82df8aaa266baacd80f54f80459028dd24e55b31) (compiled into `libtinyasr.so`) | Apache-2.0: [`LICENSE`](https://github.com/dkaraush/tinyasr/blob/82df8aaa266baacd80f54f80459028dd24e55b31/LICENSE); no NOTICE file; build script and licence in [`native/tinyasr`](https://github.com/pommersche11b-netizen/ha-pi-asr/tree/main/wyoming-parakeet/native/tinyasr) |
 
 Each wheel also carries its own licence files in its `*.dist-info` directory.
 

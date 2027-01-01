@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.18.0
+
+- New model `cohere-2b-q4km`: the larger Cohere Transcribe 2.0 (2B), 1.4 GB. It made the fewest
+  mistakes in our tests, but takes about 3 times as long as `cohere-nano-q4km` and needs about
+  1.5 GB of memory, so it is meant for a faster machine than a Pi 4. Everything that works with
+  the small Cohere models works with it. The log warns when the machine has less than 4 GB.
+- New model `tinyasr`: Telegram TinyASR for English, German, French, Spanish, Italian,
+  Portuguese, Russian and Ukrainian. Very fast and small (about 50 MB of memory per language
+  group), but less accurate than the Cohere models. It uses the pipeline's language.
+  `early_decode` and `section_decode` are not available for it.
+- Neither has been timed on a Raspberry Pi 4 yet. `tdt-int8` stays the default.
+- Docs: `early_decode`, `section_decode` and three of the small Cohere models have run on a real
+  Pi 4; the text still said they had not.
+
 ## 0.17.1
 
 - Near silence no longer reaches the speech model, which could invent a word from it. Audio

@@ -1,8 +1,9 @@
 # Wyoming Parakeet ASR
 
-Local speech-to-text for Home Assistant: NVIDIA **Parakeet** and **Canary** and Cohere **Transcribe** models running on CPU
+Local speech-to-text for Home Assistant: NVIDIA **Parakeet** and **Canary**, Cohere **Transcribe** (Nano and 2B) and
+Telegram **TinyASR** models running on CPU
 via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (the Cohere GGUF models via
-[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)), exposed as a **Wyoming**
+[transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), TinyASR via its C API), exposed as a **Wyoming**
 protocol service on port 10300. A drop-in sibling of `moonshine-onnx`: both appear in
 *Settings → Devices & services → Wyoming Protocol*, and you pick one per Assist pipeline.
 
@@ -17,8 +18,10 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere manylinux wheels f
 - Default: Parakeet TDT-CTC 110M, English, punctuation and capitalisation.
 - Multilingual options: Parakeet TDT 0.6B v3 (25 European languages, detects the language
   itself), Canary 180M Flash (English, German, Spanish, French; uses the pipeline's
-  language) and Cohere Transcribe 2.0 Nano (14 languages; uses the pipeline's language;
-  8-bit, or smaller GGUF files with less memory).
+  language), Cohere Transcribe 2.0 Nano (14 languages; uses the pipeline's language;
+  8-bit, or smaller GGUF files with less memory), Cohere Transcribe 2.0 (2B, 14 languages,
+  larger GGUF model for a faster machine than a Pi 4) and TinyASR (8 languages; uses the
+  pipeline's language; small Rust library).
 - Downloads and SHA-256-verifies its model on first start, then never touches the network
   while running.
 - Voice activity detection (Silero VAD, on by default, switchable) inside the service: sends Wyoming
@@ -35,7 +38,7 @@ Built for a Raspberry Pi 4 (4 GB, 64-bit HAOS), runs anywhere manylinux wheels f
   recorder (`debug_recordings`) that you browse and play in the Home Assistant sidebar panel
   (including iOS Safari). The same page shows the startup/service status.
 - Serialises decodes behind one lock so two satellites cannot thrash four Pi cores.
-- Optional early decode (`early_decode`, off by default, with `vad` and a small `cohere-nano` GGUF model): starts decoding at the first 0.3 s pause and saves up to `vad_silence_seconds - 0.3` s per command; see [DOCS.md](wyoming-parakeet/DOCS.md#early-decode).
+- Optional early decode (`early_decode`, off by default, with `vad` and a Cohere GGUF model (`cohere-nano-*` or `cohere-2b-q4km`)): starts decoding at the first 0.3 s pause and saves up to `vad_silence_seconds - 0.3` s per command; see [DOCS.md](wyoming-parakeet/DOCS.md#early-decode).
 
 ## Performance
 
@@ -59,10 +62,14 @@ Spanish and French test clips all transcribed correctly:
 | `cohere-nano-q3km` | 14 languages | 279 MB | 350 MB | ~3x slower; 3-bit GGUF (community, English-calibrated) |
 | `cohere-nano-q3ks` | 14 languages | 252 MB | 324 MB | ~2.5x slower; smaller 3-bit GGUF |
 | `cohere-nano-q2k` | 14 languages | 224 MB | 298 MB | ~2.5x slower; 2-bit GGUF, smallest, slightly less accurate |
+| `cohere-2b-q4km` | 14 languages | 1.4 GB | ~1.5 GB (PC) | 77 ms per second of audio on a PC, about 3x `cohere-nano-q4km`; word error 3.5 % en / 3.0 % de on a PC; not timed on a Pi 4 |
+| `tinyasr` | 8 languages | 100 MB (gzip) | ~50 MB per loaded pack (PC) | 10 ms per second of audio on a PC; word error 7.3 % en / 7.6 % de on a PC; not timed on a Pi 4 |
 | `nemotron-int8` | en, streaming | 464 MB | ~950 MB | ~9x compute; not for a Pi 4 |
 
 Seconds per model are in [DOCS.md](wyoming-parakeet/DOCS.md#speed). On a real Pi 4, `tdt-int8` takes about
 0.9 s for a 3 to 4 second command without word lists; `cohere-nano-q3km` takes about 0.9 s per second of audio.
+Word error and ms per second of audio on a PC: see the table in [DOCS.md](wyoming-parakeet/DOCS.md#speed);
+neither `cohere-2b-q4km` nor `tinyasr` has been timed on a Raspberry Pi 4.
 
 Design targets for a Pi 4 (run `scripts/bench.py` on the Pi): RSS < 500 MB,
 cold start < 15 s, RTF ≤ 0.35. `scripts/bench.py` produces the real numbers.
@@ -71,7 +78,7 @@ cold start < 15 s, RTF ≤ 0.35. `scripts/bench.py` produces the real numbers.
 
 1. *Settings → Add-ons → Add-on store → ⋮ → Repositories* → add `https://github.com/pommersche11b-netizen/ha-pi-asr`.
 2. Install **Wyoming Parakeet ASR**, pick `variant` (`tdt-int8` for English,
-   `parakeet-v3-int8`, `canary-int8` or a `cohere-nano*` variant for other languages), start it.
+   `parakeet-v3-int8`, `canary-int8`, `cohere-2b-q4km`, `tinyasr` or a `cohere-nano*` variant for other languages), start it.
 3. It should be auto-discovered as a Wyoming service. Otherwise *Settings → Devices &
    services → Add integration → Wyoming Protocol*, host = your HA host, port `10300`.
 4. In an Assist pipeline, choose `parakeet-onnx` as the speech-to-text engine.
@@ -155,10 +162,14 @@ Code here: MIT ([`LICENSE`](LICENSE)). Every model, library, licence and notice 
 ([card](https://huggingface.co/nvidia/canary-180m-flash)), all CC-BY-4.0; Nemotron Speech
 Streaming 0.6B ([card](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)),
 NVIDIA Open Model License; Cohere Transcribe 2.0 Nano
-([card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)), Apache-2.0, in the
+([card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)) and Cohere Transcribe 2.0 (2B,
+[card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)), Apache-2.0, in the
 sherpa-onnx conversion by [Sporer](https://huggingface.co/Sporer) and the GGUF
 conversions by
-[handy-computer](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) and
-[stridell](https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF).
-Runtime: k2-fsa sherpa-onnx (Apache-2.0) and transcribe.cpp with ggml (both MIT); the image
-ships a patched transcribe.cpp library, see `wyoming-parakeet/native/transcribe-cpp/`.
+[handy-computer](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf) and
+[stridell](https://huggingface.co/stridell/cohere-transcribe-2.0-nano-calibrated-GGUF);
+Telegram TinyASR ([card](https://huggingface.co/TelegramMessenger/TinyASR)), Apache-2.0.
+Runtime: k2-fsa sherpa-onnx (Apache-2.0), transcribe.cpp with ggml (both MIT) and tinyasr
+(Apache-2.0, [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)); the image
+ships a patched transcribe.cpp library, see `wyoming-parakeet/native/transcribe-cpp/`, and
+the tinyasr library, see `wyoming-parakeet/native/tinyasr/`.

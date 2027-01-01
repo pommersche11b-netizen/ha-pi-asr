@@ -21,6 +21,7 @@ WORKDIR /app
 
 COPY requirements.txt ./
 COPY native/transcribe-cpp /usr/src/transcribe-cpp
+COPY native/tinyasr /usr/src/tinyasr
 # transcribe-cpp's Vulkan backend module is never used (the code forces the CPU
 # backend) and weighs 40+ MB on x86_64; drop it in the same layer.  The library
 # loads and decodes fine without it.
@@ -30,6 +31,22 @@ RUN python -m venv "${VIRTUAL_ENV}" \
         "$("${VIRTUAL_ENV}/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')" \
     && rm -rf /usr/src/transcribe-cpp \
     && find "${VIRTUAL_ENV}/lib" -path '*/transcribe_cpp_native/_native/libggml-vulkan.so' -delete
+
+# tinyasr is only loaded when variant=tinyasr; verify the library for this
+# architecture against the committed checksum and install it where the wrapper
+# looks.  No other variant touches it.
+ARG TARGETARCH
+RUN set -eu; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+        amd64) arch=x86_64 ;; \
+        arm64) arch=aarch64 ;; \
+        *) echo "unsupported architecture for tinyasr: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    cd /usr/src/tinyasr; \
+    grep " ${arch}/libtinyasr.so\$" SHA256SUMS > /tmp/tinyasr.sha; \
+    sha256sum -c /tmp/tinyasr.sha; \
+    install -m 755 "${arch}/libtinyasr.so" /usr/local/lib/libtinyasr.so; \
+    rm -rf /usr/src/tinyasr /tmp/tinyasr.sha
 
 COPY wyoming_parakeet ./wyoming_parakeet
 COPY THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
