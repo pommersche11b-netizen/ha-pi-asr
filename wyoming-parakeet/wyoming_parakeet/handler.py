@@ -26,7 +26,13 @@ from wyoming.vad import VoiceStarted, VoiceStopped
 
 from . import __version__
 from .audio import pcm_to_float32
-from .diag import ArrivalStats, Diagnosis, diagnose, loudest_frame_dbfs
+from .diag import (
+    NO_SIGNAL_DBFS,
+    ArrivalStats,
+    Diagnosis,
+    diagnose,
+    loudest_frame_dbfs,
+)
 from .early import (
     COVERAGE_TOLERANCE_SECONDS,
     REASON_FAILED,
@@ -137,8 +143,6 @@ SLOW_NO_SPEECH_WALL = 10.0
 SLOW_NO_SPEECH_AUDIO = 2.0
 #: Every stream ends after this many wall seconds without a chunk.
 IDLE_SECONDS = 10.0
-#: Below this loudest 20 ms frame there is nothing worth decoding.
-SILENCE_DBFS = -70.0
 #: Streaming models are fed in batches of at least this many seconds, so each
 #: worker call has enough audio to be worth the hand-off.
 STREAM_BATCH_SECONDS = 0.16
@@ -295,6 +299,12 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._vad_carry = b""  # partial PCM frame left over from the last chunk
         self._clock_ms: int | None = None  # client timestamp of the first chunk
         self._start_ms: int | None = None  # audio-start timestamp, as a fallback
+        # Wall time the current recording was opened; used to report how long a
+        # recording with no audio waited before it was ended.
+        self._opened_at: float | None = None
+        # Whether this stream ever delivered audio bytes, even if a later trim
+        # or cut left the buffer empty.
+        self._received_audio = False
         self._delivery: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task[None]] = set()  # keeps guard tasks alive
         # Worker-thread calls (decode, streaming feed), queued or running.  A
@@ -404,6 +414,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
             self._width = width
             self._channels = channels
             self._have_format = True
+            self._opened_at = time.monotonic()
             self._start_ms = audio_start.timestamp
             prepare = getattr(self._transcriber, "prepare", None)
             if prepare is not None:
@@ -484,6 +495,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
                         else (self._start_ms or 0)
                     )
                 self._pcm.extend(audio)
+                self._received_audio = True
 
                 if self._stream is not None:
                     # Same (capped) audio as the buffer: the streaming decode must
@@ -989,7 +1001,9 @@ class ParakeetAsrHandler(AsyncEventHandler):
                 "what arrived",
                 self._gap_seconds(),
             )
-        else:
+        elif self._received_audio:
+            # A stream that received no audio at all is explained once by
+            # _finish, after the lock recheck; do not also log this.
             _LOGGER.info(
                 "no audio for %.1f s; ending the stream with what arrived",
                 self._gap_seconds(),
@@ -1482,6 +1496,8 @@ class ParakeetAsrHandler(AsyncEventHandler):
         self._stream_seconds = 0.0
         self._vad_carry = b""
         self._clock_ms = None
+        self._opened_at = None
+        self._received_audio = False
         self._pcm = bytearray()
         self._have_format = False
         self._too_long = False
@@ -1501,7 +1517,16 @@ class ParakeetAsrHandler(AsyncEventHandler):
         if resumed_count is None:
             resumed_count = self._resumes
         if not self._pcm:
-            _LOGGER.debug("audio-stop with empty audio; sending empty transcript")
+            if self._opened_at is not None and not self._received_audio:
+                waited = max(time.monotonic() - self._opened_at, 0.0)
+                _LOGGER.warning(
+                    "the device opened a recording but sent no audio (waited "
+                    "%.1f s): check the microphone permission, the app and the "
+                    "network on that device; the speech model was not used",
+                    waited,
+                )
+            elif self._received_audio:
+                _LOGGER.debug("audio-stop with empty audio; sending empty transcript")
             self._cancel_early(REASON_NO_PAUSE)
             self._reset()
             return _Result("", "empty")
@@ -1981,7 +2006,7 @@ class ParakeetAsrHandler(AsyncEventHandler):
         diagnosis = self._log_diagnosis(samples, rate, arrival or ArrivalStats())
         if stream is None:
             loudest = loudest_frame_dbfs(samples, rate)
-            if not heard_speech and loudest < SILENCE_DBFS:
+            if not heard_speech and loudest < NO_SIGNAL_DBFS:
                 _LOGGER.info(
                     "silence: loudest 20 ms frame %.0f dBFS; skipping decode",
                     loudest,

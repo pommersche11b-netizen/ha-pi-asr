@@ -186,6 +186,9 @@ With `vad: true` the add-on does it instead, with Silero VAD:
 - If a stream sends no audio for 10 seconds (from the client or the network), it is
   answered with what arrived, so a stuck connection does not hold a satellite. With `slow_client` on, a slow stream also uses `slow_client_seconds` while it
   is slow.
+- If a device opens a recording but sends no audio at all, the transcript is empty and the log
+  warns `the device opened a recording but sent no audio`. Check the microphone permission, the
+  app and the network on that device; the speech model was not used.
 - A slow stream in which no speech was detected is decoded once 10 seconds of wall time
   have passed and at least 2 seconds of audio arrived, rather than waiting longer for
   audio that may still contain quiet speech.
@@ -221,8 +224,9 @@ with a short margin before and after it, so less audio has to be decoded. A soft
 even if it scored below the threshold, and at least one second is always decoded. The
 diagnosis, recording and voice-lock check still use the full buffer. Streaming models and
 streams without VAD are not trimmed. When it trims, the transcript log adds `decoded X.Xs`.
-A stream with no VAD-detected speech whose loudest frame is below -70 dBFS is not decoded at
-all: the outcome is `silence` and the transcript is empty.
+A stream with no VAD-detected speech whose loudest frame is below -60 dBFS is not decoded at
+all: the outcome is `silence` and the transcript is empty. The log warning
+`no audible speech` uses the same level.
 
 **Long pauses (Cohere).** Cohere's decoder gets slower with longer audio, so for the
 `cohere-nano` models the add-on also cuts long pauses before the decode. This runs when `vad`

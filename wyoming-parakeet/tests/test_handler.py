@@ -535,8 +535,14 @@ async def test_idle_guard_ends_a_stream_with_no_audio(caplog) -> None:
     assert len(transcripts) == 1
     assert transcripts[0].data["text"] == ""
     assert fake.calls == []
-    assert "no audio for" in caplog.text
-    assert "ending the stream with what arrived" in caplog.text
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING and "sent no audio" in record.message
+    ]
+    assert len(warnings) == 1
+    assert "the speech model was not used" in warnings[0].message
+    assert "ending the stream with what arrived" not in caplog.text
     assert "from a slow client" not in caplog.text
     assert handler._delivery is None
 
@@ -601,6 +607,110 @@ async def test_silence_below_threshold_skips_the_decode(caplog) -> None:
     assert fake.calls == []
     assert recorder.saved[0][4] == "silence"
     assert "skipping decode" in caplog.text
+
+
+def _near_silence(seconds: float = 0.11, amplitude: int = 13) -> bytes:
+    """One 20 ms frame around -68 dBFS, the rest digital zeros (Pi log case)."""
+    samples = np.zeros(int(seconds * 16000), dtype=np.int16)
+    samples[: int(0.02 * 16000)] = amplitude
+    return samples.tobytes()
+
+
+async def test_near_silence_with_one_quiet_frame_skips_the_decode(caplog) -> None:
+    fake = FakeTranscriber("MM")
+    recorder = CaptureRecorder()
+    handler = _handler(fake, vad_pool=None, recorder=recorder)
+
+    with caplog.at_level(logging.INFO):
+        await handler.handle_event(Event("transcribe", {}))
+        await handler.handle_event(_start())
+        await handler.handle_event(_chunk(_near_silence()))
+        await handler.handle_event(Event("audio-stop", {}))
+        await _wait_for_saves(handler)
+
+    assert handler.sent[-1].data["text"] == ""
+    assert fake.calls == []
+    assert recorder.saved[0][4] == "silence"
+    assert "no audible speech" in caplog.text
+    assert "skipping decode" in caplog.text
+
+
+async def test_quiet_but_audible_audio_is_still_decoded() -> None:
+    fake = FakeTranscriber("quiet words")
+    handler = _handler(fake, vad_pool=None)
+    samples = np.full(int(0.25 * 16000), 104, dtype=np.int16).tobytes()  # -50 dBFS
+
+    await handler.handle_event(Event("transcribe", {}))
+    await handler.handle_event(_start())
+    await handler.handle_event(_chunk(samples))
+    await handler.handle_event(Event("audio-stop", {}))
+
+    assert handler.sent[-1].data["text"] == "quiet words"
+    assert len(fake.calls) == 1
+
+
+async def test_zero_audio_audio_stop_warns_once_and_returns_empty(caplog) -> None:
+    fake = FakeTranscriber("must not be reached")
+    handler = _handler(fake, vad_pool=None)
+
+    with caplog.at_level(logging.INFO):
+        await handler.handle_event(Event("transcribe", {}))
+        await handler.handle_event(_start())
+        await handler.handle_event(Event("audio-stop", {}))
+
+    transcripts = [event for event in handler.sent if event.type == "transcript"]
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING and "sent no audio" in record.message
+    ]
+    assert len(transcripts) == 1
+    assert transcripts[0].data["text"] == ""
+    assert fake.calls == []
+    assert len(warnings) == 1
+    assert "waited 0." in warnings[0].message  # the real wait, not the timeout
+    assert "the speech model was not used" in warnings[0].message
+    assert "ending the stream with what arrived" not in caplog.text
+
+
+async def test_normal_stream_does_not_warn_about_missing_audio(caplog) -> None:
+    fake = FakeTranscriber("hello world")
+    handler = _handler(fake, vad_pool=None)
+
+    with caplog.at_level(logging.WARNING):
+        await _utterance(handler, seconds=0.25)
+
+    assert handler.sent[-1].data["text"] == "hello world"
+    assert "sent no audio" not in caplog.text
+
+
+async def test_stray_audio_stop_does_not_warn_about_missing_audio(caplog) -> None:
+    fake = FakeTranscriber()
+    handler = _handler(fake, vad_pool=None)
+
+    with caplog.at_level(logging.WARNING):
+        await handler.handle_event(Event("audio-stop", {}))
+
+    assert "sent no audio" not in caplog.text
+    assert fake.calls == []
+
+
+async def test_timeout_racing_a_chunk_does_not_warn(caplog) -> None:
+    fake = FakeTranscriber("arrived in time")
+    handler = _handler(fake, vad_pool=None, idle_seconds=10.0)
+
+    with caplog.at_level(logging.WARNING):
+        await handler.handle_event(Event("transcribe", {}))
+        await handler.handle_event(_start())
+        # The timer fires while the buffer is still empty, then a chunk wins
+        # the race before the answer task acquires the connection lock.
+        handler._delivery_fired(handler._stream_id, handler._guard_seq)
+        await handler.handle_event(_chunk(_pcm(0.25)))
+        await asyncio.sleep(0)
+        await handler.handle_event(Event("audio-stop", {}))
+
+    assert "sent no audio" not in caplog.text
+    assert handler.sent[-1].data["text"] == "arrived in time"
 
 
 async def test_streaming_sessions_skip_the_silence_check() -> None:

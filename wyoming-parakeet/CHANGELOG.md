@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.1
+
+- Near silence no longer reaches the speech model, which could invent a word from it. Audio
+  that never gets louder than -60 dBFS now gives an empty transcript (before: -70 dBFS).
+- When a device opens a recording but sends no audio, the log now says so in one clear
+  warning, with what to check: microphone permission, app and network on that device.
+
 ## 0.17.0
 
 - The small Cohere models (`cohere-nano-q4km`, `-q4ks`, `-q3km`, `-q3ks`, `-q2k`) answer sooner
